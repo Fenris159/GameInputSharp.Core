@@ -54,7 +54,7 @@ if (!initOk)
             Console.WriteLine($"  Diagnostic load (later): [{win32Err}] {errMsg}");
         }
         else
-            Console.WriteLine("  -> Install GameInput runtime; or copy GameInput.dll / GameInputRedist.dll to the path above.");
+            Console.WriteLine("  -> Install GameInput runtime; or put GameInputRedist.dll next to the application.");
     }
 }
 else
@@ -94,12 +94,13 @@ foreach (var d in devices)
         Thread.Sleep(300);
         gamepad.Haptics.SetVibration(0f, 0f);
     }
+    d.Dispose();  // every device from GetDevices() holds a native reference
 }
 Console.WriteLine("Done.");
 if (devices.Count == 0)
 {
     if (!initOk)
-        Console.WriteLine("  -> Install or repair the GameInput runtime (GameInput.dll / GameInputRedist.dll in System32).");
+        Console.WriteLine("  -> Install or repair the GameInput runtime (GameInput.dll / GameInputRedist.dll).");
     else
         Console.WriteLine("  -> Init OK but no devices: your controller may be exposed only via XInput/Windows.Gaming.Input.");
     Console.WriteLine("  -> Xbox Elite via wireless adapter: try connecting the controller over USB to test; see docs/COMPATIBILITY.md.");

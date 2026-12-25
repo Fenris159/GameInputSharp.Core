@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using GameInputSharp.Abstractions;
 using GameInputSharp.Core;
 using GameInputSharp.Core.Native;
@@ -12,25 +13,31 @@ namespace GameInputSharp.Devices;
 /// </remarks>
 public static class DeviceFactory
 {
-    /// <summary>Creates an IInputDevice wrapper from a native IGameInputDevice pointer. Caller transfers ownership (Release on Dispose).</summary>
+    private const uint GamepadClassKinds = GameInputNative.GameInputKindGamepad | GameInputNative.GameInputKindArcadeStick
+        | GameInputNative.GameInputKindFlightStick | GameInputNative.GameInputKindRacingWheel;
+
+    /// <summary>Creates an IInputDevice wrapper from a native IGameInputDevice pointer and takes ownership of the caller's reference (released on Dispose).</summary>
     /// <param name="devicePtr">Native device pointer from enumeration.</param>
-    /// <returns>Typed device or null if kind is unsupported.</returns>
+    /// <returns>Typed device, or null if the pointer is not a GameInput v3 device or its kind is unsupported. When null is returned the caller still owns the reference.</returns>
     public static IInputDevice? CreateFromNative(IntPtr devicePtr)
     {
-        if (devicePtr == IntPtr.Zero)
+        if (devicePtr == IntPtr.Zero || Marshal.QueryInterface(devicePtr, in IGameInputDevice.Iid, out IntPtr device) != 0)
             return null;
 
-        var (supportedInput, displayName) = GameInputInterop.GetDeviceInfoFromPtr(devicePtr);
-        string deviceId = GameInputInterop.GetDeviceIdFromPtr(devicePtr);
+        var (supportedInput, displayName) = GameInputInterop.GetDeviceInfoFromPtr(device);
+        string deviceId = GameInputInterop.GetDeviceIdFromPtr(device);
 
-        if ((supportedInput & GameInputNative.GameInputKindGamepad) != 0 || (supportedInput & GameInputNative.GameInputKindController) != 0)
-            return new GamepadDevice(devicePtr, deviceId, displayName);
-        if ((supportedInput & GameInputNative.GameInputKindKeyboard) != 0)
-            return new KeyboardDevice(devicePtr, deviceId, displayName);
-        if ((supportedInput & GameInputNative.GameInputKindMouse) != 0)
-            return new MouseDevice(devicePtr, deviceId, displayName);
+        // Order matters: keyboards and mice with extra keys can also report controller buttons, and most gamepads report
+        // controller axes and buttons in addition to the gamepad kind.
+        IInputDevice? wrapper =
+            (supportedInput & GamepadClassKinds) != 0 ? new GamepadDevice(device, deviceId, displayName)
+            : (supportedInput & GameInputNative.GameInputKindKeyboard) != 0 ? new KeyboardDevice(device, deviceId, displayName)
+            : (supportedInput & GameInputNative.GameInputKindMouse) != 0 ? new MouseDevice(device, deviceId, displayName)
+            : (supportedInput & (GameInputNative.GameInputKindController | GameInputNative.GameInputKindSensors)) != 0 ? new GamepadDevice(device, deviceId, displayName)
+            : null;
 
-        // Unsupported kind: release and return null
-        return null;
+        // The wrapper owns the reference from QueryInterface, so give up either the caller's or that one.
+        Marshal.Release(wrapper != null ? devicePtr : device);
+        return wrapper;
     }
 }

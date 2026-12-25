@@ -3,12 +3,13 @@
 
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using GameInputSharp.Core.Native;
 using Microsoft.Win32.SafeHandles;
 
 namespace GameInputSharp.Abstractions;
 
 /// <summary>
-/// Holds a GameInput dispatcher and its wait handle. Wait on <see cref="SafeWaitHandle"/> (e.g. <c>SafeWaitHandle.WaitOne()</c>) instead of polling <see cref="GameInputManager.DispatchCallbacks"/>.
+/// Holds a GameInput dispatcher and its wait handle. Wait on <see cref="WaitHandle"/> (e.g. <c>WaitHandle.WaitOne(100)</c>) instead of polling <see cref="GameInputManager.DispatchCallbacks"/>.
 /// Dispose to release the native dispatcher and close the handle.
 /// </summary>
 /// <remarks>
@@ -19,16 +20,26 @@ namespace GameInputSharp.Abstractions;
 public sealed class DispatcherWaitHandle : IDisposable
 {
     private IntPtr _dispatcherPtr;
-    private readonly SafeWaitHandle _waitHandle;
+    private readonly NativeWaitHandle _waitHandle;
 
     internal DispatcherWaitHandle(IntPtr dispatcherPtr, IntPtr waitHandlePtr)
     {
         _dispatcherPtr = dispatcherPtr;
-        _waitHandle = new SafeWaitHandle(waitHandlePtr, true);
+        _waitHandle = new NativeWaitHandle(waitHandlePtr);
     }
 
-    /// <summary>OS wait handle. Use <c>WaitOne()</c> to block. Do not dispose; it is owned by this object.</summary>
-    public SafeWaitHandle SafeWaitHandle => _waitHandle;
+    internal bool IsDisposed => _dispatcherPtr == IntPtr.Zero;
+
+    internal void Dispatch(ulong quotaMicroseconds) => new IGameInputDispatcher(_dispatcherPtr).Dispatch(quotaMicroseconds);
+
+    /// <summary>
+    /// Wait on this with <see cref="System.Threading.WaitHandle.WaitOne(int)"/>, or together with a stop event with
+    /// <see cref="System.Threading.WaitHandle.WaitAny(System.Threading.WaitHandle[])"/>. Do not dispose; it is owned by this object.
+    /// </summary>
+    public WaitHandle WaitHandle => _waitHandle;
+
+    /// <summary>The same handle in raw form, for native interop. Do not dispose; it is owned by this object.</summary>
+    public SafeWaitHandle SafeWaitHandle => _waitHandle.SafeWaitHandle;
 
     /// <inheritdoc />
     public void Dispose()
@@ -40,5 +51,10 @@ public sealed class DispatcherWaitHandle : IDisposable
         }
         _waitHandle.Dispose();
         GC.SuppressFinalize(this);
+    }
+
+    private sealed class NativeWaitHandle : WaitHandle
+    {
+        public NativeWaitHandle(IntPtr handle) => SafeWaitHandle = new SafeWaitHandle(handle, ownsHandle: true);
     }
 }

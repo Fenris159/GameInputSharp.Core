@@ -31,14 +31,16 @@ public enum RawDeviceReportKind
 
 /// <summary>Wraps a native raw device report (IGameInputRawDeviceReport). Create via device.CreateRawDeviceReport(); dispose when done.</summary>
 /// <remarks>Exposes GetReportInfo, GetRawDataSize, GetRawData, SetRawData. Use with GamepadDevice.SendRawDeviceOutput (or the same on keyboard/mouse) to send output reports. Raw data buffer size is capped at 8192 bytes for GetRawData/SetRawData to reduce DoS (see docs/SECURITY.md).</remarks>
-public sealed class RawDeviceReport : IDisposable
+public sealed unsafe class RawDeviceReport : IDisposable
 {
     private const int MaxRawReportDataSize = 8192;  // Security: cap to reduce DoS from huge buffers (docs/SECURITY.md)
 
     private IntPtr _ptr;
     private bool _disposed;
 
-    internal RawDeviceReport(IntPtr reportPtr)
+    /// <summary>Wraps a report and takes ownership of the caller's reference.</summary>
+    /// <param name="reportPtr">Native IGameInputRawDeviceReport pointer, e.g. from <see cref="GameInputManager.GetRawReportFromReading"/>.</param>
+    public RawDeviceReport(IntPtr reportPtr)
     {
         _ptr = reportPtr;
     }
@@ -52,31 +54,14 @@ public sealed class RawDeviceReport : IDisposable
         info = default;
         if (_disposed || _ptr == IntPtr.Zero)
             return false;
-        try
+        new IGameInputRawDeviceReport(_ptr).GetReportInfo(out var native);
+        info = new RawDeviceReportInfo
         {
-            var report = (IGameInputRawDeviceReport)Marshal.GetObjectForIUnknown(_ptr);
-            try
-            {
-                int hr = report.GetReportInfo(out var native);
-                if (hr != 0)
-                    return false;
-                info = new RawDeviceReportInfo
-                {
-                    Kind = (RawDeviceReportKind)native.Kind,
-                    Id = native.Id,
-                    Size = native.Size
-                };
-                return true;
-            }
-            finally
-            {
-                Marshal.ReleaseComObject(report);
-            }
-        }
-        catch
-        {
-            return false;
-        }
+            Kind = (RawDeviceReportKind)native.Kind,
+            Id = native.Id,
+            Size = native.Size
+        };
+        return true;
     }
 
     /// <summary>Gets the raw data size in bytes.</summary>
@@ -84,23 +69,7 @@ public sealed class RawDeviceReport : IDisposable
     {
         if (_disposed || _ptr == IntPtr.Zero)
             return 0;
-        try
-        {
-            var report = (IGameInputRawDeviceReport)Marshal.GetObjectForIUnknown(_ptr);
-            try
-            {
-                ulong size = (ulong)report.GetRawDataSize();
-                return size > uint.MaxValue ? uint.MaxValue : (uint)size;
-            }
-            finally
-            {
-                Marshal.ReleaseComObject(report);
-            }
-        }
-        catch
-        {
-            return 0;
-        }
+        return (uint)Math.Min(new IGameInputRawDeviceReport(_ptr).GetRawDataSize(), uint.MaxValue);
     }
 
     /// <summary>Reads raw report data into the buffer. Returns the number of bytes read, or 0 on failure.</summary>
@@ -111,35 +80,8 @@ public sealed class RawDeviceReport : IDisposable
             return 0;
         if (buffer.Length > MaxRawReportDataSize)
             return 0;
-        try
-        {
-            var report = (IGameInputRawDeviceReport)Marshal.GetObjectForIUnknown(_ptr);
-            try
-            {
-                IntPtr ptr = Marshal.AllocHGlobal(buffer.Length);
-                try
-                {
-                    var written = report.GetRawData((UIntPtr)buffer.Length, ptr);
-                    ulong writtenU = (ulong)written;
-                    int n = writtenU > int.MaxValue ? buffer.Length : (int)writtenU;
-                    if (n > 0 && n <= buffer.Length)
-                        Marshal.Copy(ptr, buffer, 0, n);
-                    return (uint)n;
-                }
-                finally
-                {
-                    Marshal.FreeHGlobal(ptr);
-                }
-            }
-            finally
-            {
-                Marshal.ReleaseComObject(report);
-            }
-        }
-        catch
-        {
-            return 0;
-        }
+        fixed (byte* ptr = buffer)
+            return (uint)Math.Min(new IGameInputRawDeviceReport(_ptr).GetRawData((nuint)buffer.Length, (IntPtr)ptr), (nuint)buffer.Length);
     }
 
     /// <summary>Writes raw report data from the buffer. Returns true on success.</summary>
@@ -150,31 +92,8 @@ public sealed class RawDeviceReport : IDisposable
             return false;
         if (buffer.Length > MaxRawReportDataSize)
             return false;
-        try
-        {
-            var report = (IGameInputRawDeviceReport)Marshal.GetObjectForIUnknown(_ptr);
-            try
-            {
-                IntPtr ptr = Marshal.AllocHGlobal(buffer.Length);
-                try
-                {
-                    Marshal.Copy(buffer, 0, ptr, buffer.Length);
-                    return report.SetRawData((UIntPtr)buffer.Length, ptr);
-                }
-                finally
-                {
-                    Marshal.FreeHGlobal(ptr);
-                }
-            }
-            finally
-            {
-                Marshal.ReleaseComObject(report);
-            }
-        }
-        catch
-        {
-            return false;
-        }
+        fixed (byte* ptr = buffer)
+            return new IGameInputRawDeviceReport(_ptr).SetRawData((nuint)buffer.Length, (IntPtr)ptr);
     }
 
     /// <inheritdoc />

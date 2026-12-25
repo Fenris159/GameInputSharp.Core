@@ -5,7 +5,7 @@ namespace GameInputSharp.Abstractions;
 /// Covers simple rumble and advanced waveforms/multi-motor.
 /// </summary>
 /// <remarks>
-/// Basic rumble is exposed via <see cref="Devices.GamepadDevice.Haptics"/> and <see cref="Haptics.BasicHaptics.SetVibration"/>.
+/// Basic rumble is exposed via <see cref="Devices.GamepadDevice.Haptics"/> and <see cref="Haptics.BasicHaptics.SetVibration(float, float)"/>.
 /// Advanced waveform effects use <see cref="Haptics.AdvancedHaptics"/>.
 /// </remarks>
 public interface IHapticEffect : IDisposable

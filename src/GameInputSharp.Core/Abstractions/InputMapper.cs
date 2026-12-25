@@ -96,8 +96,8 @@ public sealed class InputMapper : IDisposable
         {
             ControllerElementKind = m.ControllerElementKind,
             ControllerIndex = m.ControllerIndex,
-            IsInverted = m.IsInverted,
-            FromTwoButtons = m.FromTwoButtons,
+            IsInverted = m.IsInverted != 0,
+            FromTwoButtons = m.FromTwoButtons != 0,
             ButtonMinIndexValue = m.ButtonMinIndexValue,
             ReferenceDirection = m.ReferenceDirection
         };
@@ -107,7 +107,7 @@ public sealed class InputMapper : IDisposable
         {
             ControllerElementKind = m.ControllerElementKind,
             ControllerIndex = m.ControllerIndex,
-            IsInverted = m.IsInverted,
+            IsInverted = m.IsInverted != 0,
             SwitchPosition = m.SwitchPosition
         };
 

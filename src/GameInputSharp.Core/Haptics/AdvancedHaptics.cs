@@ -1,4 +1,3 @@
-using GameInputSharp.Core;
 using GameInputSharp.Devices;
 
 namespace GameInputSharp.Haptics;
@@ -7,7 +6,7 @@ namespace GameInputSharp.Haptics;
 /// Advanced haptics: waveforms, multi-motor control, audio-driven playback.
 /// </summary>
 /// <remarks>
-/// Maps to IGameInputDevice.CreateForceFeedbackEffect. Up to 8 locations per device.
+/// Maps to IGameInputDevice.CreateForceFeedbackEffect, so it only does something on devices with force feedback motors (<see cref="Abstractions.DeviceInfo.ForceFeedbackMotorCount"/> &gt; 0), such as racing wheels. For the rumble motors of a gamepad use <see cref="BasicHaptics"/>.
 /// </remarks>
 public sealed class AdvancedHaptics
 {
@@ -39,16 +38,12 @@ public sealed class AdvancedHaptics
         }
 
         ulong durationUs = durationMs * 1000UL;
-        IntPtr devicePtr = _gamepad.DevicePtr;
-        if (devicePtr == IntPtr.Zero)
-            return;
-
         foreach (var loc in locations)
         {
             int motorIndex = (int)loc;
             if (motorIndex < 0 || motorIndex > 7)
                 continue;
-            GameInputInterop.PlayForceFeedbackConstant(devicePtr, motorIndex, durationUs, intensity);
+            _gamepad.PlayForceFeedbackConstant(motorIndex, durationUs, intensity);
         }
     }
 }

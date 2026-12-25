@@ -30,14 +30,14 @@ public enum ForceFeedbackEffectKind
     Inertia = 10
 }
 
-/// <summary>Envelope that shapes effect over time (attack, sustain, release). Durations in 100-nanosecond units (1 microsecond = 10 units).</summary>
+/// <summary>Envelope that shapes effect over time (attack, sustain, release). Durations are in microseconds.</summary>
 public struct ForceFeedbackEnvelope
 {
-    /// <summary>Attack duration (100-ns units).</summary>
+    /// <summary>Attack duration (microseconds).</summary>
     public ulong AttackDuration;
-    /// <summary>Sustain duration (100-ns units).</summary>
+    /// <summary>Sustain duration (microseconds).</summary>
     public ulong SustainDuration;
-    /// <summary>Release duration (100-ns units).</summary>
+    /// <summary>Release duration (microseconds).</summary>
     public ulong ReleaseDuration;
     /// <summary>Gain during attack (0–1).</summary>
     public float AttackGain;
@@ -47,7 +47,7 @@ public struct ForceFeedbackEnvelope
     public float ReleaseGain;
     /// <summary>Number of times to play (1 = once).</summary>
     public uint PlayCount;
-    /// <summary>Delay between repeats (100-ns units).</summary>
+    /// <summary>Delay between repeats (microseconds).</summary>
     public ulong RepeatDelay;
 }
 
