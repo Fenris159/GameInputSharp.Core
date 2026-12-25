@@ -12,7 +12,7 @@ namespace GameInputSharp.Tests;
 public class FakeRuntimeTests
 {
     private static GameInputManager CreateManager(FakeGameInput fake, ILogger? logger = null) =>
-        new(logger, fake.Create, firstDeviceTimeout: TimeSpan.Zero);
+        new(logger, fake.Create, discoveryTime: TimeSpan.Zero);
 
     private static FakeDevice Keyboard(byte id = 1) => new(GameInputKinds.Keyboard, "Keyboard", id);
     private static FakeDevice Mouse(byte id = 2) => new(GameInputKinds.Mouse, "Mouse", id);
@@ -118,14 +118,48 @@ public class FakeRuntimeTests
     public async Task GetDevices_FirstCall_WaitsForLateDevices()
     {
         var fake = new FakeGameInput();
-        using var manager = new GameInputManager(null, fake.Create, firstDeviceTimeout: TimeSpan.FromSeconds(30));
+        using var manager = new GameInputManager(null, fake.Create, discoveryTime: TimeSpan.FromSeconds(30));
         var connect = Task.Run(async () =>
         {
-            await Task.Delay(100);
-            fake.Connect(Mouse());
+            foreach (var device in new[] { Mouse(), Keyboard(), Gamepad() })
+            {
+                await Task.Delay(30);
+                fake.Connect(device);
+            }
         });
-        Assert.Single(manager.GetDevices());
+        Assert.Equal(3, manager.GetDevices().Count);
         await connect;
+    }
+
+    [Fact]
+    public void GetDevices_LateDisconnectOfOldObject_KeepsReplacement()
+    {
+        var (old, replacement) = (Gamepad(), Gamepad());
+        var fake = new FakeGameInput(old);
+        var manager = CreateManager(fake);
+        Assert.Single(manager.GetDevices()).Dispose();
+        fake.Connect(replacement);
+        fake.Disconnect(old);
+        using (var gamepad = Assert.Single(manager.GetDevices()))
+            Assert.Equal(replacement.Ptr, gamepad.GetDevicePointer());
+        manager.Dispose();
+        AssertNoLeaks(fake, old, replacement);
+    }
+
+    /// <summary>GameInput sends no callback when an aggregate device is disabled.</summary>
+    [Fact]
+    public void GetDevices_SkipsDeviceThatDisconnectedWithoutCallback()
+    {
+        var (aggregate, mouse) = (Gamepad(), Mouse());
+        var fake = new FakeGameInput(aggregate, mouse);
+        var manager = CreateManager(fake);
+        foreach (var d in manager.GetDevices()) d.Dispose();
+        Assert.Equal((true, 2), manager.GetDiagnostics());
+        aggregate.Status = GameInputDeviceStatus.NoStatus;
+        Assert.IsType<MouseDevice>(Assert.Single(manager.GetDevices())).Dispose();
+        Assert.Equal((true, 1), manager.GetDiagnostics());
+        manager.Dispose();
+        AssertNoLeaks(fake, aggregate, mouse);
     }
 
     [Fact]
@@ -183,6 +217,91 @@ public class FakeRuntimeTests
         Assert.Equal(2, events.Count);
         Assert.Equal(GameInputDeviceStatus.NoStatus, events[1].CurrentStatus);
         Assert.Equal(GameInputDeviceStatus.Connected, events[1].PreviousStatus);
+    }
+
+    [Fact]
+    public void DeviceCallback_ListAlreadyReflectsTheChange_AndNothingIsReportedTwice()
+    {
+        var fake = new FakeGameInput(Keyboard());
+        using var manager = CreateManager(fake);
+        var counts = new List<int>();
+        manager.DeviceCallback += (_, _) => counts.Add(manager.GetDevices().Count);
+
+        manager.DispatchCallbacks();
+        fake.Connect(Mouse());
+        manager.DispatchCallbacks();
+        Assert.Equal([1, 2], counts);
+        Assert.Single(fake.Registrations);
+    }
+
+    /// <summary>
+    /// DispatchCallbacks starts listening without waiting. The first GetDevices has to wait for the complete list only if
+    /// that was a moment ago; blocking enumeration takes a second, which would be noticeable in the middle of a game.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(3600, 2)]
+    public void GetDevices_AfterDispatchCallbacks_EnumeratesAgainOnlyIfDiscoveryMayBeRunning(int discoverySeconds, int expectedRegistrations)
+    {
+        var devices = new[] { Keyboard(), Mouse() };
+        var fake = new FakeGameInput(devices);
+        var manager = new GameInputManager(null, fake.Create, TimeSpan.FromSeconds(discoverySeconds));
+        int events = 0;
+        manager.DeviceCallback += (_, _) => events++;
+        manager.DispatchCallbacks();
+        for (int i = 0; i < 2; i++)
+        {
+            var found = manager.GetDevices();
+            Assert.Equal(2, found.Count);
+            foreach (var d in found) d.Dispose();
+            manager.DispatchCallbacks();
+        }
+        Assert.Equal(expectedRegistrations, fake.DeviceRegistrationCount);
+        Assert.Single(fake.Registrations);
+        Assert.Equal(2, events);
+        manager.Dispose();
+        AssertNoLeaks([fake, .. devices]);
+    }
+
+    [Fact]
+    public void DeviceCallback_SubscribedAfterGetDevices_ReportsConnectedDevices()
+    {
+        using var manager = CreateManager(new FakeGameInput(Keyboard(), Mouse()));
+        string[] ids = manager.GetDevices().Select(d => d.DeviceId).ToArray();
+        var events = new List<string>();
+        manager.DeviceCallback += (_, e) => events.Add(e.DeviceId);
+        manager.DispatchCallbacks();
+        manager.DispatchCallbacks();
+        Assert.Equal(ids, events);
+    }
+
+    [Fact]
+    public void DeviceCallback_IgnoresOtherStatusChanges()
+    {
+        var gamepad = Gamepad();
+        var fake = new FakeGameInput(gamepad);
+        using var manager = CreateManager(fake);
+        int events = 0;
+        manager.DeviceCallback += (_, _) => events++;
+        manager.DispatchCallbacks();
+        fake.ChangeStatus(gamepad, GameInputDeviceStatus.Connected | GameInputDeviceStatus.HapticInfoReady);
+        manager.DispatchCallbacks();
+        Assert.Equal(1, events);
+    }
+
+    [Fact]
+    public void DispatchCallbacks_InsideHandler_KeepsReentrancyGuard()
+    {
+        using var manager = CreateManager(new FakeGameInput(Keyboard(), Mouse()));
+        var thrown = new List<Exception?>();
+        manager.DeviceCallback += (_, _) =>
+        {
+            manager.DispatchCallbacks();  // raises the second event inside the handler of the first
+            thrown.Add(Record.Exception(manager.Dispose));
+        };
+        manager.DispatchCallbacks();
+        Assert.Equal(2, thrown.Count);
+        Assert.All(thrown, ex => Assert.IsType<InvalidOperationException>(ex));
     }
 
     [Fact]
@@ -286,6 +405,55 @@ public class FakeRuntimeTests
     }
 
     [Fact]
+    public void DispatchCallbacks_ReportsRemainingWork()
+    {
+        var device = Mouse();
+        var fake = new FakeGameInput(device);
+        using var manager = CreateManager(fake);
+        manager.RegisterReadingCallback(Assert.Single(manager.GetDevices()), GameInputKinds.Mouse);
+        int readings = 0;
+        bool overrun = false;
+        manager.ReadingCallback += (_, e) => { e.Reading.Dispose(); readings++; overrun |= e.HasOverrunOccurred; };
+        using var waitHandle = manager.CreateDispatcherWaitHandle()!;
+
+        var reading = new FakeReading(device, GameInputKinds.Mouse);
+        for (int i = 0; i < 3; i++) fake.Send(reading);
+        Assert.True(waitHandle.WaitHandle.WaitOne(0));
+        Assert.True(manager.DispatchCallbacks(0));
+        Assert.Equal(1, readings);
+        Assert.False(waitHandle.WaitHandle.WaitOne(0));  // which is why the return value matters
+        while (manager.DispatchCallbacks(0)) { }
+        Assert.Equal(3, readings);
+
+        // More than the reading queue holds: nothing may be lost while GameInput still has it.
+        for (int i = 0; i < 3 * ReadingQueue.Capacity; i++) fake.Send(reading);
+        Assert.False(manager.DispatchCallbacks(ulong.MaxValue));
+        Assert.Equal(3 + 3 * ReadingQueue.Capacity, readings);
+        Assert.False(overrun);
+        AssertNoLeaks(reading);
+    }
+
+    /// <summary>A dispatcher stops the delivery of callbacks for every manager in the process, not only for its creator.</summary>
+    [Fact]
+    public void DispatcherWaitHandle_DoesNotSilenceOtherManagers()
+    {
+        var fake = new FakeGameInput(Keyboard());
+        var first = CreateManager(fake);
+        using var second = CreateManager(fake);
+        Assert.Single(second.GetDevices());
+        var waitHandle = first.CreateDispatcherWaitHandle()!;
+
+        fake.Connect(Mouse());
+        second.DispatchCallbacks();
+        Assert.Equal(2, second.GetDevices().Count);
+
+        first.Dispose();
+        fake.Connect(Gamepad());
+        Assert.Equal(3, second.GetDevices().Count);
+        waitHandle.Dispose();
+    }
+
+    [Fact]
     public void ReadingReferences_AreOwnedByCaller()
     {
         var device = Mouse();
@@ -316,13 +484,54 @@ public class FakeRuntimeTests
         Assert.True(manager.RegisterReadingCallback(mouse, GameInputKinds.Mouse, out ulong token));
 
         var readings = Enumerable.Range(1, 3).Select(i => new FakeReading(device, GameInputKinds.Mouse) { Timestamp = (ulong)i }).ToArray();
-        foreach (var r in readings) fake.Registrations.Single(r => r.Type == 'R').InvokeReading(r.Ptr);
+        foreach (var r in readings) fake.Send(r);
         manager.DispatchCallbacks();
         Assert.Equal([1ul, 2ul, 3ul], timestamps);
         AssertNoLeaks(readings);
 
+        // Readings that are still queued belong to a registration that no longer exists.
+        fake.Send(readings[0]);
         Assert.True(manager.UnregisterCallback(token));
         Assert.DoesNotContain(fake.Registrations, r => r.Type == 'R');
+        manager.DispatchCallbacks();
+        Assert.Equal(3, timestamps.Count);
+        AssertNoLeaks(readings);
+    }
+
+    /// <summary>With a fast mouse and a slow handler, readings arrive as quickly as they are handled.</summary>
+    [Fact]
+    public void ReadingCallback_NewReadingsWhileDispatching_WaitForTheNextDispatch()
+    {
+        var device = Mouse();
+        var fake = new FakeGameInput(device);
+        using var manager = CreateManager(fake);
+        manager.RegisterReadingCallback(Assert.Single(manager.GetDevices()), GameInputKinds.Mouse);
+        var reading = new FakeReading(device, GameInputKinds.Mouse);
+        int readings = 0;
+        manager.ReadingCallback += (_, e) =>
+        {
+            e.Reading.Dispose();
+            if (++readings < 100) fake.Send(reading);
+        };
+        fake.Send(reading);
+        manager.DispatchCallbacks();
+        Assert.Equal(1, readings);
+        manager.DispatchCallbacks();
+        Assert.Equal(2, readings);
+    }
+
+    [Fact]
+    public void KeyboardLayoutCallback_PassesLayouts()
+    {
+        var device = Keyboard();
+        var fake = new FakeGameInput(device);
+        using var manager = CreateManager(fake);
+        KeyboardLayoutEventArgs? changed = null;
+        manager.KeyboardLayoutChanged += (_, e) => changed = e;
+        Assert.True(manager.RegisterKeyboardLayoutCallback(Assert.Single(manager.GetDevices())));
+        fake.Registrations.Single(r => r.Type == 'K').InvokeDevice(device.Ptr, 0x0409, 0x0407);
+        manager.DispatchCallbacks();
+        Assert.Equal((0x0409u, 0x0407u, Convert.ToHexString(device.Id)), (changed!.CurrentLayout, changed.PreviousLayout, changed.DeviceId));
     }
 
     [Fact]
@@ -397,7 +606,7 @@ public class FakeRuntimeTests
         manager.RegisterReadingCallback(manager.GetDevices().Single(), GameInputKinds.Mouse);
         manager.DispatchCallbacks();
         var registrations = fake.Registrations.ToList();
-        Assert.Equal(3, registrations.Count);
+        Assert.Equal(2, registrations.Count);
         manager.Dispose();
 
         int before = device.RefCount;

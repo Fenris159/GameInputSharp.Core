@@ -111,7 +111,7 @@ manager.DeviceCallback += (sender, args) =>
 manager.DispatchCallbacks(quotaMicroseconds: 1000);
 ```
 
-The first dispatch reports the devices that are already connected. After a change, call `GetDevices()` again.
+The devices that are already connected are reported first. After a change, call `GetDevices()` again.
 
 ---
 

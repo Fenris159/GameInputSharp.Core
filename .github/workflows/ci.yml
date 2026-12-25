@@ -59,7 +59,7 @@ jobs:
           }
 
       - name: Test
-        run: dotnet test tests/GameInputSharp.Tests/GameInputSharp.Tests.csproj --configuration Release --no-build --verbosity normal --filter "Category=CI" --logger "trx;LogFileName=ci-test-results.trx" --results-directory TestResults
+        run: dotnet test tests/GameInputSharp.Tests/GameInputSharp.Tests.csproj --configuration Release --no-build --verbosity normal --filter "Category=CI" --logger "trx;LogFilePrefix=ci-test-results" --results-directory TestResults
 
       - name: Upload test results
         if: always()

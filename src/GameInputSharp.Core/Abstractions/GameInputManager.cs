@@ -2,7 +2,6 @@
 // This is a third-party C# wrapper library. It requires the official Microsoft.GameInput NuGet package.
 // Not affiliated with, endorsed by, or supported by Microsoft Corporation. Intended for Windows PC development.
 
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using GameInputSharp.Core;
@@ -20,7 +19,7 @@ namespace GameInputSharp.Abstractions;
 /// On Windows with the GameInput runtime installed, <see cref="GetDevices"/> returns gamepads and other controllers, keyboards, and mice.
 /// If the runtime is missing or init fails, <see cref="GetDevices"/> returns an empty list without throwing.
 /// Subscribe to <see cref="DeviceCallback"/> and call <see cref="DispatchCallbacks"/> from your game loop for connect/disconnect events.
-/// Dispose the manager when done to release native references.
+/// Dispose the manager when done to release native references. The garbage collector does not do that for you.
 /// <para><strong>Thread safety:</strong> This manager is not thread-safe. Use it from a single thread (e.g. game loop) or synchronize access externally. Call <see cref="DispatchCallbacks"/> only from one thread.</para>
 /// <para><strong>Disposal:</strong> On <see cref="Dispose"/>, the manager unregisters all callbacks and releases its native references. Do not call <see cref="Dispose"/> or <see cref="UnregisterCallback(ulong)"/> from inside a <see cref="DeviceCallback"/> or <see cref="ReadingCallback"/> handler. Callers own device wrappers returned from <see cref="GetDevices"/> and must dispose them when done. See docs/SECURITY.md.</para>
 /// </remarks>
@@ -28,24 +27,23 @@ public sealed class GameInputManager : IDisposable
 {
     private readonly ILogger _logger;
     private readonly Func<IGameInput?> _createGameInput;
-    private readonly TimeSpan _firstDeviceTimeout;
+    private readonly TimeSpan _discoveryTime;  // how long GameInput gets to find the devices; it needs about one second
+    private readonly bool _loadOnlyFromSystem32;
     private bool _disposed;
     private IGameInput? _gameInput;
     private long _lastInitAttempt;
-    private DeviceTracker? _deviceTracker;
 
-    // Queues filled by native callbacks and drained by DispatchCallbacks, each with the context ID that native code passes back.
-    private readonly DeviceEventQueue _deviceEvents = new();
-    private readonly ReadingQueue _readings = new();
-    private readonly ConcurrentQueue<SystemButtonEventArgs> _systemButtonEvents = new();
-    private readonly ConcurrentQueue<KeyboardLayoutEventArgs> _keyboardLayoutEvents = new();
-    private IntPtr _deviceEventsContext, _readingsContext, _systemButtonContext, _keyboardLayoutContext;
-    private readonly List<ulong> _callbackTokens = new();
-    private readonly List<DispatcherWaitHandle> _waitHandles = new();
-    private bool _deviceCallbackRegistered;
+    // Filled by native callbacks and drained by DispatchCallbacks. Created when first needed.
+    private DeviceTracker? _deviceTracker;
+    private ReadingQueue? _readings;
+    private EventQueue<SystemButtonEventArgs>? _systemButtonEvents;
+    private EventQueue<KeyboardLayoutEventArgs>? _keyboardLayoutEvents;
+    private readonly HashSet<ulong> _callbackTokens = new();
+    private long _trackerStarted;
+    private bool _initialEnumerationDone;
     private bool _inCallback;
 
-    /// <summary>Raised when a device connects or disconnects. Call <see cref="DispatchCallbacks"/> to pump.</summary>
+    /// <summary>Raised when a device connects or disconnects. <see cref="GetDevices"/> already reflects the change. Call <see cref="DispatchCallbacks"/> to pump.</summary>
     public event EventHandler<DeviceCallbackEventArgs>? DeviceCallback;
 
     /// <summary>Raised when a new input reading is available (after <see cref="RegisterReadingCallback(IInputDevice?, uint)"/> and <see cref="DispatchCallbacks"/>). Dispose <see cref="ReadingCallbackEventArgs.Reading"/> when done.</summary>
@@ -64,16 +62,17 @@ public sealed class GameInputManager : IDisposable
     public GameInputManager(ILogger? logger, bool loadOnlyFromSystem32)
     {
         _logger = logger ?? NullLogger.Instance;
+        _loadOnlyFromSystem32 = loadOnlyFromSystem32;
         _createGameInput = () => GameInputInterop.TryCreateGameInput(loadOnlyFromSystem32);
-        _firstDeviceTimeout = TimeSpan.FromSeconds(2);
+        _discoveryTime = TimeSpan.FromSeconds(2);
     }
 
     /// <summary>For tests: uses a given IGameInput implementation instead of loading the runtime.</summary>
-    internal GameInputManager(ILogger? logger, Func<IGameInput?> createGameInput, TimeSpan firstDeviceTimeout)
+    internal GameInputManager(ILogger? logger, Func<IGameInput?> createGameInput, TimeSpan discoveryTime)
     {
         _logger = logger ?? NullLogger.Instance;
         _createGameInput = createGameInput;
-        _firstDeviceTimeout = firstDeviceTimeout;
+        _discoveryTime = discoveryTime;
     }
 
     /// <summary>
@@ -82,8 +81,8 @@ public sealed class GameInputManager : IDisposable
     /// <remarks>
     /// The first call waits for GameInput's device discovery, which takes about one second. Later calls return immediately and
     /// include devices that were connected in the meantime. One physical device can appear as several devices (for example a
-    /// gaming mouse that also exposes a keyboard). While a <see cref="DispatcherWaitHandle"/> exists, the list changes only when
-    /// you call <see cref="DispatchCallbacks"/>.
+    /// gaming mouse that also exposes a keyboard). Devices that offer nothing but raw reports are not included. While a
+    /// <see cref="DispatcherWaitHandle"/> exists, new devices appear only when you call <see cref="DispatchCallbacks"/>.
     /// </remarks>
     /// <returns>Collection of connected devices; the caller must dispose each one. Empty if the GameInput runtime is unavailable.</returns>
     /// <exception cref="ObjectDisposedException">Thrown if the manager has been disposed.</exception>
@@ -91,7 +90,7 @@ public sealed class GameInputManager : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var tracker = GetOrStartDeviceTracker();
+        var tracker = GetDeviceTracker(waitForDevices: true);
         if (tracker == null)
         {
             _logger.LogDebug("GameInput not available (DLL missing or init failed).");
@@ -139,7 +138,7 @@ public sealed class GameInputManager : IDisposable
         return device != null;
     }
 
-    /// <summary>Diagnostic: paths and file existence for GameInput DLLs, and process bitness. Call when DLL fails to load.</summary>
+    /// <summary>Diagnostic: where the runtime is normally installed (System32 or the folder of Microsoft's installer), whether the DLLs exist there, and process bitness. Does not cover a DLL next to the application. Call when the DLL fails to load.</summary>
     public (string GameInputDllPath, string GameInputRedistPath, bool GameInputDllExists, bool GameInputRedistExists, bool Is64BitProcess) GetLoadPaths()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -150,10 +149,10 @@ public sealed class GameInputManager : IDisposable
     public (int Win32Error, string Message) GetLastLoadError()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return GameInputInterop.GetLastLoadError();
+        return GameInputInterop.GetLastLoadError(_loadOnlyFromSystem32);
     }
 
-    /// <summary>After init fails: returns the Win32 error and/or exception from the main load path (TryLoadByPath). Call this first before other load diagnostics so the value from the initial load attempt is still present.</summary>
+    /// <summary>After init fails: returns the Win32 error or exception with which the newest runtime DLL failed to load, or (0, null) if no DLL failed to load. Call this first, because other load diagnostics overwrite the value.</summary>
     public (int Win32Error, string? ExceptionMessage) GetMainPathLoadFailure()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -165,7 +164,7 @@ public sealed class GameInputManager : IDisposable
     public (bool DllLoaded, int InitHResult) GetLoadDiagnostics()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return GameInputInterop.GetLoadDiagnostics();
+        return GameInputInterop.GetLoadDiagnostics(_loadOnlyFromSystem32);
     }
 
     /// <summary>Diagnostic: reports whether GameInput init succeeded and how many raw devices the API returned. Use when GetDevices() is empty to see if the DLL/init works but no devices are exposed (e.g. some controllers only appear under XInput).</summary>
@@ -173,8 +172,8 @@ public sealed class GameInputManager : IDisposable
     public (bool InitSucceeded, int RawDeviceCount) GetDiagnostics()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var tracker = GetOrStartDeviceTracker();
-        return (_gameInput != null, tracker?.Count ?? 0);
+        var tracker = GetDeviceTracker(waitForDevices: true);
+        return (_gameInput != null, tracker?.CountDevices() ?? 0);
     }
 
     /// <summary>Gets the current timestamp in microseconds (for latency/timing).</summary>
@@ -358,7 +357,7 @@ public sealed class GameInputManager : IDisposable
         return gi != null && GameInputInterop.DisableAggregateDevice(gi, deviceIdBytes);
     }
 
-    /// <summary>Creates a wait handle for the GameInput dispatcher. Wait on it instead of polling <see cref="DispatchCallbacks"/>; when signalled, call <see cref="DispatchCallbacks"/>. While the returned object exists, GameInput delivers callbacks in the whole process only from <see cref="DispatchCallbacks"/>, so keep calling it, and dispose the object when done.</summary>
+    /// <summary>Creates a wait handle for the GameInput dispatcher. Wait on it between calls to <see cref="DispatchCallbacks"/> instead of polling; see <see cref="DispatcherWaitHandle"/> for the loop. While the returned object exists, GameInput delivers the callbacks of all managers in the process only from <see cref="DispatchCallbacks"/> (of any manager), so keep calling it, and dispose the object when done.</summary>
     /// <returns>A disposable wrapper holding the dispatcher and wait handle, or null if creation failed.</returns>
     public DispatcherWaitHandle? CreateDispatcherWaitHandle()
     {
@@ -367,39 +366,42 @@ public sealed class GameInputManager : IDisposable
         if (gi == null) return null;
         if (!GameInputInterop.CreateDispatcherWaitHandle(gi, out IntPtr dispatcherPtr, out IntPtr waitHandlePtr))
             return null;
-        var waitHandle = new DispatcherWaitHandle(dispatcherPtr, waitHandlePtr);
-        _waitHandles.Add(waitHandle);
-        return waitHandle;
+        return new DispatcherWaitHandle(this, dispatcherPtr, waitHandlePtr);
     }
 
+    // Short enough that one slice cannot overflow the reading queue (GameInput was measured to deliver fewer than 1000 readings per millisecond).
+    private const ulong DispatchSliceMicroseconds = 250;
+
     /// <summary>Dispatches pending device and reading callbacks (call from game loop). Raises <see cref="DeviceCallback"/>, <see cref="ReadingCallback"/>, <see cref="SystemButtonPressed"/> and <see cref="KeyboardLayoutChanged"/>. After the first subscription to <see cref="DeviceCallback"/>, it is also raised for each device that is already connected. An exception thrown by a <see cref="ReadingCallback"/> handler is logged; exceptions from other handlers reach the caller. Call from a single thread only; the manager is not thread-safe.</summary>
-    /// <param name="quotaMicroseconds">Max time to spend in the native dispatcher (e.g. 1000). Only used while a <see cref="DispatcherWaitHandle"/> exists; otherwise GameInput delivers callbacks on its own thread and this method only raises the events.</param>
-    public void DispatchCallbacks(ulong quotaMicroseconds = 1000)
+    /// <param name="quotaMicroseconds">Time after which to stop taking callbacks from the native dispatcher (e.g. 1000). Only used while a <see cref="DispatcherWaitHandle"/> exists; otherwise GameInput delivers callbacks on its own thread and this method only raises the events.</param>
+    /// <returns>True if the quota ran out and more callbacks are waiting. Always false while no <see cref="DispatcherWaitHandle"/> exists. If you wait on one, call this method again until it returns false: the handle is signalled for new callbacks only.</returns>
+    public bool DispatchCallbacks(ulong quotaMicroseconds = 1000)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var gi = GetOrCreateGameInput();
-        if (gi == null) return;
+        if (GetOrCreateGameInput() == null) return false;
+        if (DeviceCallback != null)
+            GetDeviceTracker(waitForDevices: false)?.EnableEvents();
 
-        if (!_deviceCallbackRegistered && DeviceCallback != null)
+        long start = Stopwatch.GetTimestamp();
+        while (true)
         {
-            IntPtr context = GetContext(ref _deviceEventsContext, _deviceEvents);
-            _deviceCallbackRegistered = GameInputInterop.RegisterDeviceCallback(
-                gi, GameInputNative.GameInputDeviceAnyStatus, GameInputNative.GameInputAsyncEnumeration, context, out ulong token);
-            if (_deviceCallbackRegistered)
-                _callbackTokens.Add(token);
-            else
-                _logger.LogDebug("RegisterDeviceCallback failed.");
+            bool more = DispatcherWaitHandle.Dispatch(this, Math.Min(quotaMicroseconds, DispatchSliceMicroseconds));
+            RaiseQueuedEvents();
+            if (!more || Stopwatch.GetElapsedTime(start).TotalMicroseconds >= quotaMicroseconds)
+                return more;
         }
+    }
 
-        RunNativeDispatcher(quotaMicroseconds);
+    /// <summary>Raises the events that are queued now. Not the ones that arrive meanwhile: with a slow handler that would never end.</summary>
+    private void RaiseQueuedEvents()
+    {
+        for (int i = _deviceTracker?.EventCount ?? 0; i > 0 && _deviceTracker!.TryDequeueEvent(out var args); i--)
+            Raise(DeviceCallback, args);
 
-        while (_deviceEvents.TryDequeue(out var deviceArgs))
-            Raise(DeviceCallback, deviceArgs!);
-
-        while (_readings.TryDequeue(out IntPtr readingPtr, out bool hasOverrun))
+        for (int i = _readings?.Count ?? 0; i > 0 && _readings!.TryDequeue(out var item, out bool hasOverrun); i--)
         {
-            var handle = new GameInputReadingHandle(readingPtr, GameInputInterop.ReleaseReading);
-            if (ReadingCallback == null)
+            var handle = new GameInputReadingHandle(item.Reading, GameInputInterop.ReleaseReading);
+            if (ReadingCallback == null || !_callbackTokens.Contains(item.Token))
             {
                 handle.Dispose();
                 continue;
@@ -415,41 +417,48 @@ public sealed class GameInputManager : IDisposable
             }
         }
 
-        while (_systemButtonEvents.TryDequeue(out var buttonArgs))
+        for (int i = _systemButtonEvents?.Count ?? 0; i > 0 && _systemButtonEvents!.TryDequeue(out var item); i--)
         {
             // The native callback also reports releases.
-            if ((buttonArgs.CurrentButtons & ~buttonArgs.PreviousButtons) != 0)
-                Raise(SystemButtonPressed, buttonArgs);
+            if (_callbackTokens.Contains(item.Token) && (item.Args.CurrentButtons & ~item.Args.PreviousButtons) != 0)
+                Raise(SystemButtonPressed, item.Args);
         }
 
-        while (_keyboardLayoutEvents.TryDequeue(out var layoutArgs))
-            Raise(KeyboardLayoutChanged, layoutArgs);
-    }
-
-    /// <summary>
-    /// GameInput delivers callbacks on a worker thread until the application creates a dispatcher; from then on it delivers them
-    /// only from Dispatch. So this is needed (and does something) only while a <see cref="DispatcherWaitHandle"/> exists. All
-    /// dispatchers share one queue, so it does not matter which one is used.
-    /// </summary>
-    private void RunNativeDispatcher(ulong quotaMicroseconds)
-    {
-        _waitHandles.RemoveAll(h => h.IsDisposed);
-        if (_waitHandles.Count != 0)
-            _waitHandles[0].Dispatch(quotaMicroseconds);
+        for (int i = _keyboardLayoutEvents?.Count ?? 0; i > 0 && _keyboardLayoutEvents!.TryDequeue(out var item); i--)
+        {
+            if (_callbackTokens.Contains(item.Token))
+                Raise(KeyboardLayoutChanged, item.Args);
+        }
     }
 
     private void Raise<T>(EventHandler<T>? handler, T args)
     {
+        bool outer = _inCallback;  // a handler may call DispatchCallbacks
         _inCallback = true;
         try { handler?.Invoke(this, args); }
-        finally { _inCallback = false; }
+        finally { _inCallback = outer; }
     }
 
-    private static IntPtr GetContext(ref IntPtr contextId, object sink)
+    private delegate int NativeRegistration(IGameInput gameInput, IntPtr devicePtr, out ulong token);
+
+    /// <summary>Registers a native callback for a device and remembers its token.</summary>
+    private bool Register(string kind, IInputDevice? device, NativeRegistration register, out ulong callbackToken)
     {
-        if (contextId == IntPtr.Zero)
-            contextId = GameInputInterop.AddCallbackContext(sink);
-        return contextId;
+        callbackToken = 0;
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (device == null || GetOrCreateGameInput() is not { } gi) return false;
+        IntPtr devicePtr = device.GetDevicePointer();
+        if (devicePtr == IntPtr.Zero) return false;
+        int hr = register(gi, devicePtr, out ulong token);
+        GC.KeepAlive(device);
+        if (hr != 0)
+        {
+            _logger.LogDebug("Registering a {Kind} callback failed for device {DeviceId}: 0x{HResult:X8}.", kind, device.DeviceId, hr);
+            return false;
+        }
+        _callbackTokens.Add(token);
+        callbackToken = token;
+        return true;
     }
 
     /// <summary>Registers for reading callbacks for the given device and input kind. Call <see cref="DispatchCallbacks"/> to pump; <see cref="ReadingCallback"/> will be raised. Dispose the reading handle in the handler. If <see cref="DispatchCallbacks"/> is not called often enough, the oldest readings are dropped and <see cref="ReadingCallbackEventArgs.HasOverrunOccurred"/> is set.</summary>
@@ -467,23 +476,8 @@ public sealed class GameInputManager : IDisposable
     /// <param name="callbackToken">Receives the token to pass to <see cref="StopCallback"/> for fire-and-forget stop, or <see cref="UnregisterCallback(ulong)"/> to wait for completion.</param>
     public bool RegisterReadingCallback(IInputDevice? device, uint inputKind, out ulong callbackToken)
     {
-        callbackToken = 0;
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (device == null) return false;
-        var gi = GetOrCreateGameInput();
-        if (gi == null) return false;
-        IntPtr ptr = device.GetDevicePointer();
-        if (ptr == IntPtr.Zero) return false;
-        bool registered = GameInputInterop.RegisterReadingCallback(gi, ptr, inputKind, GetContext(ref _readingsContext, _readings), out ulong token);
-        GC.KeepAlive(device);
-        if (!registered)
-        {
-            _logger.LogDebug("RegisterReadingCallback failed for device {DeviceId} inputKind {InputKind}.", device.DeviceId, inputKind);
-            return false;
-        }
-        callbackToken = token;
-        _callbackTokens.Add(token);
-        return true;
+        var sink = _readings ??= new ReadingQueue();
+        return Register("reading", device, (IGameInput gi, IntPtr ptr, out ulong token) => GameInputInterop.RegisterReadingCallback(gi, ptr, inputKind, sink, out token), out callbackToken);
     }
 
     /// <summary>Registers for system button (e.g. Xbox guide) callbacks. Call <see cref="DispatchCallbacks"/> to pump; <see cref="SystemButtonPressed"/> is raised.</summary>
@@ -498,25 +492,10 @@ public sealed class GameInputManager : IDisposable
     /// <param name="callbackToken">Receives the token to pass to <see cref="StopCallback"/> or <see cref="UnregisterCallback(ulong)"/>.</param>
     public bool RegisterSystemButtonCallback(IInputDevice? device, uint buttonFilter, out ulong callbackToken)
     {
-        callbackToken = 0;
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (device == null) return false;
-        var gi = GetOrCreateGameInput();
-        if (gi == null) return false;
-        IntPtr ptr = device.GetDevicePointer();
-        if (ptr == IntPtr.Zero) return false;
         if (buttonFilter == 0)
             buttonFilter = GameInputSystemButtons.Guide | GameInputSystemButtons.Share;
-        bool registered = GameInputInterop.RegisterSystemButtonCallback(gi, ptr, buttonFilter, GetContext(ref _systemButtonContext, _systemButtonEvents), out ulong token);
-        GC.KeepAlive(device);
-        if (!registered)
-        {
-            _logger.LogDebug("RegisterSystemButtonCallback failed for device {DeviceId} buttonFilter {ButtonFilter}.", device.DeviceId, buttonFilter);
-            return false;
-        }
-        callbackToken = token;
-        _callbackTokens.Add(token);
-        return true;
+        var sink = _systemButtonEvents ??= new EventQueue<SystemButtonEventArgs>();
+        return Register("system button", device, (IGameInput gi, IntPtr ptr, out ulong token) => GameInputInterop.RegisterSystemButtonCallback(gi, ptr, buttonFilter, sink, out token), out callbackToken);
     }
 
     /// <summary>Registers for keyboard layout change callbacks. Call <see cref="DispatchCallbacks"/> to pump; <see cref="KeyboardLayoutChanged"/> is raised.</summary>
@@ -530,26 +509,11 @@ public sealed class GameInputManager : IDisposable
     /// <param name="callbackToken">Receives the token to pass to <see cref="StopCallback"/> or <see cref="UnregisterCallback(ulong)"/>.</param>
     public bool RegisterKeyboardLayoutCallback(IInputDevice? device, out ulong callbackToken)
     {
-        callbackToken = 0;
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (device == null) return false;
-        var gi = GetOrCreateGameInput();
-        if (gi == null) return false;
-        IntPtr ptr = device.GetDevicePointer();
-        if (ptr == IntPtr.Zero) return false;
-        bool registered = GameInputInterop.RegisterKeyboardLayoutCallback(gi, ptr, GetContext(ref _keyboardLayoutContext, _keyboardLayoutEvents), out ulong token);
-        GC.KeepAlive(device);
-        if (!registered)
-        {
-            _logger.LogDebug("RegisterKeyboardLayoutCallback failed for device {DeviceId}.", device.DeviceId);
-            return false;
-        }
-        callbackToken = token;
-        _callbackTokens.Add(token);
-        return true;
+        var sink = _keyboardLayoutEvents ??= new EventQueue<KeyboardLayoutEventArgs>();
+        return Register("keyboard layout", device, (IGameInput gi, IntPtr ptr, out ulong token) => GameInputInterop.RegisterKeyboardLayoutCallback(gi, ptr, sink, out token), out callbackToken);
     }
 
-    /// <summary>Stops a callback without waiting for in-flight callbacks. Use <see cref="UnregisterCallback"/> to wait for completion. Pass a token from Register* overloads.</summary>
+    /// <summary>Stops a callback without waiting for in-flight callbacks. Its events that are already queued are still raised. Use <see cref="UnregisterCallback"/> to wait for completion. Pass a token from Register* overloads.</summary>
     public void StopCallback(ulong callbackToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -557,7 +521,7 @@ public sealed class GameInputManager : IDisposable
         if (gi != null) GameInputInterop.StopCallback(gi, callbackToken);
     }
 
-    /// <summary>Unregisters a callback and waits for any in-flight callbacks to complete. Pass a token from Register* overloads. Do not call from inside that same callback handler.</summary>
+    /// <summary>Unregisters a callback and waits for any in-flight callbacks to complete. Its events that are still queued are discarded. Pass a token from Register* overloads. Do not call from inside that same callback handler.</summary>
     /// <exception cref="InvalidOperationException">Thrown if called from inside a DeviceCallback or ReadingCallback handler (re-entrancy guard).</exception>
     public bool UnregisterCallback(ulong callbackToken)
     {
@@ -773,28 +737,56 @@ public sealed class GameInputManager : IDisposable
         return _gameInput;
     }
 
-    private DeviceTracker? GetOrStartDeviceTracker()
+    /// <summary>Gets the device tracker and starts it if necessary. Returns null if GameInput is unavailable.</summary>
+    /// <param name="waitForDevices">True to make sure that the devices that are connected now are listed.</param>
+    private DeviceTracker? GetDeviceTracker(bool waitForDevices)
     {
-        if (_deviceTracker != null)
+        // Blocking enumeration takes a second even if the devices are known already. Do not freeze a game that has been
+        // listening for a while and calls GetDevices for the first time because a controller was plugged in.
+        if (_deviceTracker != null && !_initialEnumerationDone && Stopwatch.GetElapsedTime(_trackerStarted) >= _discoveryTime)
+            _initialEnumerationDone = _deviceTracker.CountDevices() != 0;
+        if (_deviceTracker != null && (_initialEnumerationDone || !waitForDevices))
             return _deviceTracker;
         var gi = GetOrCreateGameInput();
         if (gi == null)
             return null;
-        _deviceTracker = DeviceTracker.TryStart(gi);
-        if (_deviceTracker == null)
-        {
-            _logger.LogWarning("GameInput refused to register a device callback; no devices can be listed.");
-            return null;
-        }
 
-        // The initial enumeration can return before discovery has found anything, so give it a little longer in that case.
-        long start = Stopwatch.GetTimestamp();
-        while (_deviceTracker.Count == 0 && Stopwatch.GetElapsedTime(start) < _firstDeviceTimeout)
+        var tracker = _deviceTracker ?? new DeviceTracker(gi);
+        int hr = tracker.Register(waitForDevices ? GameInputNative.GameInputBlockingEnumeration : GameInputNative.GameInputAsyncEnumeration);
+        if (hr != 0)
         {
-            RunNativeDispatcher(quotaMicroseconds: 1000);
-            Thread.Sleep(10);
+            _logger.Log(waitForDevices ? LogLevel.Warning : LogLevel.Debug, "GameInput refused to register a device callback: 0x{HResult:X8}.", hr);
+            if (_deviceTracker == null)
+                tracker.Dispose();
+            return _deviceTracker;
         }
-        return _deviceTracker;
+        if (_deviceTracker == null)
+            _trackerStarted = Stopwatch.GetTimestamp();
+        _deviceTracker = tracker;
+        if (waitForDevices)
+        {
+            WaitForFirstDevices(tracker);
+            _initialEnumerationDone = true;
+        }
+        return tracker;
+    }
+
+    /// <summary>The blocking enumeration can return before discovery has found anything. In that case, wait until devices arrive and no more follow.</summary>
+    private void WaitForFirstDevices(DeviceTracker tracker)
+    {
+        int count = tracker.CountDevices();
+        if (count != 0)
+            return;
+        long start = Stopwatch.GetTimestamp(), lastArrival = start;
+        while (Stopwatch.GetElapsedTime(start) < _discoveryTime && (count == 0 || Stopwatch.GetElapsedTime(lastArrival) < TimeSpan.FromMilliseconds(200)))
+        {
+            DispatcherWaitHandle.Dispatch(this, DispatchSliceMicroseconds);
+            Thread.Sleep(10);
+            int now = tracker.CountDevices();
+            if (now != count)
+                lastArrival = Stopwatch.GetTimestamp();
+            count = now;
+        }
     }
 
     /// <summary>Disposes the manager and releases native resources. GameInput shuts down with the last manager: devices from <see cref="GetDevices"/> then report as disconnected and can only be disposed. Do not call from inside a <see cref="DeviceCallback"/> or <see cref="ReadingCallback"/> handler.</summary>
@@ -811,11 +803,12 @@ public sealed class GameInputManager : IDisposable
                 GameInputInterop.UnregisterCallback(_gameInput, token);
             _callbackTokens.Clear();
         }
-        foreach (IntPtr context in new[] { _deviceEventsContext, _readingsContext, _systemButtonContext, _keyboardLayoutContext })
-            GameInputInterop.RemoveCallbackContext(context);
-        _readings.Dispose();
+        _readings?.Dispose();
+        _systemButtonEvents?.Dispose();
+        _keyboardLayoutEvents?.Dispose();
         _deviceTracker?.Dispose();
         _deviceTracker = null;
+        DispatcherWaitHandle.DisposeAll(this);
         _gameInput?.Dispose();
         _gameInput = null;
         GC.SuppressFinalize(this);

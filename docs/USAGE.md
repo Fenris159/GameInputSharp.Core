@@ -46,7 +46,7 @@ foreach (var device in devices)
 }
 ```
 
-**The first call takes about one second.** GameInput needs that long to discover the devices, and the wrapper waits for it so that the first list is complete. Make the first call while loading, or on a background thread in a desktop application. Later calls return immediately and include devices that were connected in the meantime.
+**The first call takes about one second.** GameInput needs that long to discover the devices, and the wrapper waits for it. A device can still appear later, for example a wireless controller that is waking up, so subscribe to `DeviceCallback` as well. Make the first call while loading, or on a background thread in a desktop application. Later calls return immediately and include devices that were connected in the meantime.
 
 **You own the devices:** each call returns new wrapper instances that hold a native reference, so dispose them when done. Do not call `GetDevices()` every frame. Call it once, keep the devices you need, and call it again when `DeviceCallback` reports a change (see [Device connect/disconnect callbacks](#device-connectdisconnect-callbacks)). Use `DeviceId` to match devices between calls.
 
@@ -268,7 +268,7 @@ Envelope durations are in **microseconds**. See `ForceFeedbackParams.cs` and `Fo
 
 ## Device connect/disconnect callbacks
 
-Subscribe to `DeviceCallback` and call `DispatchCallbacks` from your game loop. The first dispatch reports the devices that are already connected.
+Subscribe to `DeviceCallback` and call `DispatchCallbacks` from your game loop. The devices that are already connected are reported first. When the event is raised, `GetDevices()` already reflects the change.
 
 ```csharp
 using var manager = new GameInputManager();
@@ -411,9 +411,9 @@ Register overloads can return a callback token so you can stop or unregister lat
 ```csharp
 if (manager.RegisterReadingCallback(gamepad, GameInputKinds.Gamepad, out ulong readingToken))
 {
-    // Later: stop without waiting for in-flight callbacks (e.g. on shutdown)
+    // Later: stop without waiting for in-flight callbacks; events that are already queued are still raised
     manager.StopCallback(readingToken);
-    // Or wait for completion: manager.UnregisterCallback(readingToken);
+    // Or wait for completion and discard queued events: manager.UnregisterCallback(readingToken);
 }
 manager.RegisterSystemButtonCallback(gamepad, 0, out ulong systemToken);
 manager.RegisterKeyboardLayoutCallback(keyboard, out ulong layoutToken);
@@ -430,12 +430,14 @@ manager.RegisterKeyboardLayoutCallback(keyboard, out ulong layoutToken);
 using DispatcherWaitHandle? waitHandle = manager.CreateDispatcherWaitHandle();
 while (waitHandle != null && running)
 {
-    if (waitHandle.WaitHandle.WaitOne(100))  // or WaitHandle.WaitAny with your own stop event
-        manager.DispatchCallbacks(1000);
+    while (manager.DispatchCallbacks()) { }  // true: the quota ran out, but more callbacks are waiting
+    waitHandle.WaitHandle.WaitOne(100);      // or WaitHandle.WaitAny with your own stop event
 }
 ```
 
-While the wait handle exists, GameInput delivers callbacks only during `DispatchCallbacks`, so `GetDevices()` does not see new devices until you call it.
+Dispatch first and wait afterwards. The handle is signalled when new work arrives, not for work that is left over, and the first `DispatchCallbacks` is what registers for `DeviceCallback`.
+
+While a wait handle exists, GameInput delivers callbacks only during `DispatchCallbacks`, so `GetDevices()` does not see new devices until you call it. This applies to every `GameInputManager` in the process; a call on any of them delivers the callbacks for all. The wait handle is disposed with its manager at the latest.
 
 **Typed state and device/raw report from a reading**
 
@@ -566,20 +568,20 @@ using (var manager = new GameInputManager())
 }
 ```
 
-After the manager is disposed, its devices report `IsConnected == false` and return no data. Disposing them at that point is still safe.
+GameInput shuts down when the last manager in the process is disposed. After that, devices report `IsConnected == false` and return no data. Disposing them at that point is still safe.
 
 ### Thread safety and callback rules
 
 - **Not thread-safe:** Use the manager from a **single thread** (e.g. game loop) or synchronize access externally. Call `DispatchCallbacks` only from that thread.
-- **Do not call `Dispose()` from inside a callback:** Do not dispose the manager (or devices) from a `DeviceCallback` or `ReadingCallback` handler. Unregister or shut down on your main loop instead.
+- **Do not call `Dispose()` from inside a callback:** Do not dispose the manager (or devices) from a handler of any `GameInputManager` event. Unregister or shut down on your main loop instead.
 - **Do not call `UnregisterCallback` from inside that same callback:** The native API does not allow unregistering a callback from within its own handler. Stop or unregister from your main loop after the callback returns.
 - **Device ownership:** You own device wrappers returned from `GetDevices()`. Dispose them when done, or scope use to the manager’s lifetime. Each call to `GetDevices()` returns **new** wrapper instances; use `DeviceId` to correlate or call `TryGetDeviceByDeviceId(deviceId)` to retrieve a device by ID.
-- **Return values:** Check return values where provided (e.g. `SendRawDeviceOutput` returns `bool`). Use `GameInputManager(logger)` when debugging to see when interop fails (e.g. device disconnected).
+- **Return values:** Check return values where provided (e.g. `SendRawDeviceOutput` returns `bool`). Use `GameInputManager(logger)` when debugging to see why initialization or a callback registration failed.
 
 ### Security and safety
 
 - **Callback lifetime:** On `Dispose()`, the wrapper unregisters all callbacks and then releases GameInput. A callback that is still running at that moment is ignored. Do not call `Dispose` or `UnregisterCallback` from inside a callback handler.
-- **DLL loading:** By default, the wrapper looks for GameInput in System32, in the folder registered by Microsoft's redistributable installer, and next to the application, and loads the newest version it finds. For maximum security (e.g. to reduce DLL hijacking risk), create the manager with **load-only-from-System32**: `new GameInputManager(logger, loadOnlyFromSystem32: true)`. The DLL is then loaded only from System32; if it is not there, init fails and `GetDevices()` returns an empty list. See [SECURITY.md](SECURITY.md).
+- **DLL loading:** By default, the wrapper uses the newest runtime from several folders, including the application folder; see [DISTRIBUTION.md](DISTRIBUTION.md#where-the-wrapper-looks-for-the-runtime). For maximum security (e.g. to reduce DLL hijacking risk), create the manager with **load-only-from-System32**: `new GameInputManager(logger, loadOnlyFromSystem32: true)`. The DLL is then loaded only from System32, also by the load diagnostics; if it is not there, init fails and `GetDevices()` returns an empty list. See [SECURITY.md](SECURITY.md).
 
 ---
 

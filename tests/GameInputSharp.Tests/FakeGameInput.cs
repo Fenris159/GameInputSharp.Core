@@ -2,7 +2,9 @@
 // unchanged without the real DLL, hardware or Windows. Every object counts its references, which lets tests detect leaks
 // and double releases. Behavior follows what was observed on the real 3.4 and 4.1 runtimes:
 //  - blocking enumeration calls back before RegisterDeviceCallback returns, async enumeration later;
-//  - callbacks arrive on their own, except while a dispatcher exists: then they wait for Dispatch;
+//  - callbacks arrive on their own, except while a dispatcher exists: then they wait for Dispatch, which stops when its
+//    quota is used up and reports that by its return value, not by signalling the wait handle again;
+//  - real callbacks arrive on a worker thread; here they run on the thread that causes them, so tests are deterministic;
 //  - a kind filter of 0 matches no device;
 //  - Get*Reading, GetDevice, Create* and Find* return a reference that the caller owns.
 
@@ -342,7 +344,7 @@ internal sealed unsafe class FakeGameInput : FakeObject
         (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, IntPtr, IntPtr, ulong*, int>)&RegisterReadingCallback,
         (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, uint, int, IntPtr, IntPtr, ulong*, int>)&RegisterDeviceCallback,
         (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, IntPtr, IntPtr, ulong*, int>)&RegisterSystemButtonCallback,
-        null,
+        (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, ulong*, int>)&RegisterKeyboardLayoutCallback,
         null,
         (delegate* unmanaged[Stdcall]<IntPtr, ulong, byte>)&UnregisterCallback,
         (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)&CreateDispatcher,
@@ -376,6 +378,13 @@ internal sealed unsafe class FakeGameInput : FakeObject
         device.Status = status;
         foreach (var r in Registrations.Where(r => r.Type == 'D' && (r.Filter & device.SupportedInput) != 0 && (r.StatusFilter & (status ^ previous)) != 0).ToList())
             Deliver(() => r.InvokeDevice(device.Ptr, status, previous));
+    }
+
+    /// <summary>Delivers a reading to the reading callbacks that are registered for its kind.</summary>
+    public void Send(FakeReading reading)
+    {
+        foreach (var r in Registrations.Where(r => r.Type == 'R' && (r.Filter & reading.InputKind) != 0).ToList())
+            Deliver(() => r.InvokeReading(reading.Ptr));
     }
 
     private void Deliver(Action callback)
@@ -449,6 +458,13 @@ internal sealed unsafe class FakeGameInput : FakeObject
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static int RegisterKeyboardLayoutCallback(IntPtr self, IntPtr device, IntPtr context, IntPtr callback, ulong* token)
+    {
+        *token = Get<FakeGameInput>(self).Add('K', 0, 0, context, callback);
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static byte UnregisterCallback(IntPtr self, ulong token) =>
         Get<FakeGameInput>(self).Registrations.RemoveAll(r => r.Token == token) > 0 ? (byte)1 : (byte)0;
 
@@ -490,12 +506,14 @@ internal sealed unsafe class FakeGameInput : FakeObject
             return 0;
         }
 
+        /// <summary>One callback per microsecond, and at least one.</summary>
         [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
         private static byte Dispatch(IntPtr self, ulong quota)
         {
-            while (Get<FakeDispatcher>(self)._pending.TryDequeue(out var action))
+            var pending = Get<FakeDispatcher>(self)._pending;
+            for (ulong i = 0; i < Math.Max(quota, 1) && pending.TryDequeue(out var action); i++)
                 action();
-            return 0;
+            return pending.IsEmpty ? (byte)0 : (byte)1;
         }
     }
 }

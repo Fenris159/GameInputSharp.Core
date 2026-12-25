@@ -27,6 +27,7 @@ See also [API_ALIGNMENT.md](API_ALIGNMENT.md) (how the interop works), [SECURITY
 | **GameInput v4 API** | Runtime 4.x works, because it still supports v3 clients. New v4 features are not available. |
 | **Nested device info** (labels, keyboard and mouse details, force feedback motor capabilities, report descriptions) | `DeviceInfo` tells only whether the information exists (`Has…` and counts), not its contents. |
 | **Effect parameters after creation** (`GetParams`, `SetParams`) and `GetDevice` on effects and reports | Create a new effect instead. |
+| **Devices that offer only raw reports** (`GameInputKindRawDeviceReport` and nothing else) | Not returned by `GetDevices()` and not counted by `GetDiagnostics()`. Raw reports of all other devices are available. |
 | **v0-only features** (battery state, power off, exclusive raw access) | Removed by Microsoft in later versions. |
 
 ---
@@ -39,7 +40,8 @@ See also [API_ALIGNMENT.md](API_ALIGNMENT.md) (how the interop works), [SECURITY
 - **The manager is not thread-safe,** and events are raised on the thread that calls `DispatchCallbacks`.
 - **Readings, mappers, reports and effects must be disposed.** Only the device classes have a finalizer.
 - **Force feedback is not rumble.** `AdvancedHaptics` and `CreateForceFeedbackEffect` need force feedback motors, which Xbox-style gamepads usually do not have.
-- **Failures return null, false or an empty list.** Pass an `ILogger` to `GameInputManager` to see the reason.
+- **Failures return null, false or an empty list.** With an `ILogger`, `GameInputManager` logs failed initialization, failed callback registrations (with the HRESULT) and exceptions in `ReadingCallback` handlers. Other failed calls are not logged.
+- **A `DispatcherWaitHandle` affects the whole process:** while one exists, callbacks of all managers are delivered only when some manager calls `DispatchCallbacks`.
 
 ---
 
@@ -48,7 +50,8 @@ See also [API_ALIGNMENT.md](API_ALIGNMENT.md) (how the interop works), [SECURITY
 | Check | Environment |
 |-------|-------------|
 | Unit tests against an in-memory GameInput with real vtables and reference counting | Any system, no runtime or hardware |
-| Struct sizes and offsets against Microsoft’s header | Any system |
-| Enumeration, polling, callbacks, reading history, mapper, wait handle and leak checks with keyboard, mouse and gamepad | Microsoft’s runtime 4.1 on .NET 8, 9, 10 and 11, and 3.4 on .NET 10, under Wine |
+| Struct sizes, field offsets and vtable slots against Microsoft’s header | Any system |
+| Unit tests on Windows Server without a GameInput runtime | GitHub Actions, for every pull request |
+| Enumeration, polling, callbacks, simulated plugging in and out, reading history, mapper, wait handle, several managers and leak checks with keyboard, mouse, virtual gamepad and an Xbox Elite Series 2 connected by Bluetooth | Microsoft’s runtimes 3.4 and 4.1 under Wine |
 
 **Not verified:** physical devices on Windows. Names and paths of real devices, actual rumble and force feedback, sensors, racing wheels, flight sticks, system buttons and keyboard layout changes still need a test on hardware.

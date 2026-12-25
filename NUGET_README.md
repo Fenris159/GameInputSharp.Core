@@ -11,7 +11,7 @@ Repository: [github.com/Fenris159/GameInputSharp.Core](https://github.com/Fenris
 **This is a third-party C# wrapper library.** It requires the official **Microsoft.GameInput** NuGet package. Not affiliated with, endorsed by, or supported by Microsoft Corporation. Intended for Windows PC development.
 
 - **Dependency:** Use only the [Microsoft.GameInput NuGet package](https://www.nuget.org/packages/Microsoft.GameInput). Do not depend on the full GDK or Xbox-specific libraries.
-- **Redistribution:** You must redistribute **gameinput.dll** and any other runtime files according to Microsoft's rules. See the Microsoft.GameInput package and documentation for current redistribution requirements.
+- **Redistribution:** Your application must bring the GameInput runtime along, according to Microsoft's rules: include **GameInputRedist.msi** from the Microsoft.GameInput package in your installer. See the documentation of that package for current requirements.
 - **Runtime:** The wrapper needs the GameInput runtime 3.0 or later on the target machine. Install the redistributable with your application (`GameInputRedist.msi` from the Microsoft.GameInput package, or `winget install Microsoft.GameInput`). The GameInput.dll that ships with Windows can be too old.
 
 ## Setup

@@ -17,8 +17,9 @@ Common issues when using GameInputSharp.Core and how to fix them. Use this page 
 
 ### Only one device, or fewer devices than expected
 
-- **Before version 2.0.0,** `GetDevices()` stopped after the first device ([#2](https://github.com/Fenris159/GameInputSharp.Core/issues/2)). Update the package.
+- **Before version 2.0.0,** `GetDevices()` dropped keyboards and mice, although `GetDiagnostics()` counted them ([#2](https://github.com/Fenris159/GameInputSharp.Core/issues/2)). Update the package.
 - **Slow devices:** a device can still appear after the first call, for example a wireless controller that is waking up. Subscribe to `DeviceCallback` and call `GetDevices()` again when it reports a change.
+- **Raw reports only:** devices that offer nothing but raw reports are not listed or counted. See [Audit — Gaps](AUDIT.md#2-gaps).
 - **Old runtime:** GameInput 4.1 fixes a bug that missed devices when many connect at once. Install the newest runtime.
 
 ### Init failed (DLL not loaded or initialization failed)
@@ -45,14 +46,14 @@ if (!initOk)
     var (mainWin32, mainEx) = manager.GetMainPathLoadFailure();
     // mainWin32 = Win32 error code; mainEx = exception message from load attempt
     var (path1, path2, exists1, exists2, is64) = manager.GetLoadPaths();
-    // path1/path2 = paths tried; exists1/exists2 = whether DLL existed
+    // path1/path2 = where the runtime is normally installed; exists1/exists2 = whether the DLL exists there
     var (win32Err, errMsg) = manager.GetLastLoadError();
 }
 ```
 
-- **GetMainPathLoadFailure** — Use first after init failure to see why the main load path failed.
-- **GetLoadPaths** — Shows which paths were checked (e.g. System32, app directory) and whether the DLL existed.
-- **GetLastLoadError** — Win32 error and message from a later load attempt.
+- **GetMainPathLoadFailure** — Use first after init failure. Returns why the newest runtime DLL could not be loaded, or `(0, null)` if no DLL failed to load.
+- **GetLoadPaths** — Shows the runtime in System32 or in the folder of Microsoft’s installer, and whether the DLLs exist. It does not cover the application folder.
+- **GetLastLoadError** — Tries to load the newest DLL once more and returns the Win32 error and a message.
 
 Interpretation:
 
@@ -78,7 +79,7 @@ Interpretation:
 
 ## DLL load order and security
 
-By default the wrapper looks in System32, in the folder registered by Microsoft’s redistributable installer, and next to the application, and uses the newest version it finds. To **load only from System32** (e.g. to reduce DLL hijacking risk):
+By default the wrapper uses the newest runtime from several folders; see [Distribution](DISTRIBUTION.md#where-the-wrapper-looks-for-the-runtime) for the list. To **load only from System32** (e.g. to reduce DLL hijacking risk):
 
 ```csharp
 using var manager = new GameInputManager(logger, loadOnlyFromSystem32: true);
@@ -90,7 +91,7 @@ If the DLL is not in System32, init fails and `GetDevices()` returns an empty li
 
 ## Callbacks: “Do not call UnregisterCallback / Dispose from inside a callback”
 
-If you call `UnregisterCallback(token)` or `manager.Dispose()` from inside a `DeviceCallback` or `ReadingCallback` handler, the wrapper throws `InvalidOperationException`. The native API does not allow unregistering from within the same callback.
+If you call `UnregisterCallback(token)` or `manager.Dispose()` from inside a handler of `DeviceCallback`, `ReadingCallback`, `SystemButtonPressed` or `KeyboardLayoutChanged`, the wrapper throws `InvalidOperationException`. The native API does not allow unregistering from within the same callback.
 
 **Fix:** Unregister or dispose from your **main loop** after the callback has returned (e.g. set a flag in the callback and call `UnregisterCallback` or shut down on the next frame).
 

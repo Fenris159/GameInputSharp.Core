@@ -9,28 +9,61 @@ using Microsoft.Win32.SafeHandles;
 namespace GameInputSharp.Abstractions;
 
 /// <summary>
-/// Holds a GameInput dispatcher and its wait handle. Wait on <see cref="WaitHandle"/> (e.g. <c>WaitHandle.WaitOne(100)</c>) instead of polling <see cref="GameInputManager.DispatchCallbacks"/>.
+/// Holds a GameInput dispatcher and its wait handle. Wait on <see cref="WaitHandle"/> between calls to <see cref="GameInputManager.DispatchCallbacks"/> instead of polling.
 /// Dispose to release the native dispatcher and close the handle.
 /// </summary>
 /// <remarks>
-/// Created via <see cref="GameInputManager.CreateDispatcherWaitHandle"/>. The wait handle is signalled when the dispatcher has work to process.
-/// Useful for threading: block a thread on the handle and call <see cref="GameInputManager.DispatchCallbacks"/> when signalled.
+/// Created via <see cref="GameInputManager.CreateDispatcherWaitHandle"/> and disposed with that manager at the latest.
+/// The wait handle is signalled when new work arrives, not while old work is left over. So dispatch first, until
+/// <see cref="GameInputManager.DispatchCallbacks"/> returns false, and then wait:
+/// <code>
+/// while (running)
+/// {
+///     while (manager.DispatchCallbacks()) { }
+///     waitHandle.WaitHandle.WaitOne(100);
+/// }
+/// </code>
 /// </remarks>
 [SupportedOSPlatform("windows")]
 public sealed class DispatcherWaitHandle : IDisposable
 {
+    // Every dispatcher in the process. GameInput delivers callbacks on a worker thread until the application creates a
+    // dispatcher; from then on it delivers the callbacks of all managers only from Dispatch. All dispatchers share one queue,
+    // so any of them serves every manager. The list is also the lock for using and releasing a dispatcher.
+    private static readonly List<DispatcherWaitHandle> s_live = new();
+
+    private readonly GameInputManager _owner;
     private IntPtr _dispatcherPtr;
     private readonly NativeWaitHandle _waitHandle;
 
-    internal DispatcherWaitHandle(IntPtr dispatcherPtr, IntPtr waitHandlePtr)
+    internal DispatcherWaitHandle(GameInputManager owner, IntPtr dispatcherPtr, IntPtr waitHandlePtr)
     {
+        _owner = owner;
         _dispatcherPtr = dispatcherPtr;
         _waitHandle = new NativeWaitHandle(waitHandlePtr);
+        lock (s_live)
+            s_live.Add(this);
     }
 
-    internal bool IsDisposed => _dispatcherPtr == IntPtr.Zero;
+    /// <summary>Runs the native dispatcher if one exists in this process, whoever created it. Returns true if the quota ran out before the work did.</summary>
+    internal static bool Dispatch(GameInputManager manager, ulong quotaMicroseconds)
+    {
+        lock (s_live)
+        {
+            var handle = s_live.Find(h => h._owner == manager) ?? s_live.FirstOrDefault();
+            return handle != null && new IGameInputDispatcher(handle._dispatcherPtr).Dispatch(quotaMicroseconds);
+        }
+    }
 
-    internal void Dispatch(ulong quotaMicroseconds) => new IGameInputDispatcher(_dispatcherPtr).Dispatch(quotaMicroseconds);
+    /// <summary>Disposes the handles that a manager created. Without this, the other managers would stay dependent on them.</summary>
+    internal static void DisposeAll(GameInputManager owner)
+    {
+        DispatcherWaitHandle[] handles;
+        lock (s_live)
+            handles = s_live.Where(h => h._owner == owner).ToArray();
+        foreach (var handle in handles)
+            handle.Dispose();
+    }
 
     /// <summary>
     /// Wait on this with <see cref="System.Threading.WaitHandle.WaitOne(int)"/>, or together with a stop event with
@@ -44,9 +77,10 @@ public sealed class DispatcherWaitHandle : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
-        if (_dispatcherPtr != IntPtr.Zero)
+        lock (s_live)
         {
-            Marshal.Release(_dispatcherPtr);
+            if (s_live.Remove(this))
+                Marshal.Release(_dispatcherPtr);
             _dispatcherPtr = IntPtr.Zero;
         }
         _waitHandle.Dispose();

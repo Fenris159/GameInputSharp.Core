@@ -12,7 +12,7 @@ This document describes **what is implemented** for security and safety in the G
 
 | Risk | Location | Mitigation implemented |
 |------|----------|-------------------------|
-| **DLL search order** | `GameInputInterop.GetCandidateDllPaths` | As in Microsoft’s own loader, the newest version wins among: `Environment.SystemDirectory`, the redistributable folder registered under `HKLM\SOFTWARE\Microsoft\GameInput` (writable only by administrators), and `AppContext.BaseDirectory`. The default search path is tried last. For strictest control, **load-only-from-System32** is available: `GameInputManager(logger, loadOnlyFromSystem32: true)` loads only from System32 and fails if the DLL is not there. The application directory matters most here: do not install to a folder that other users can write to. |
+| **DLL search order** | `GameInputInterop.GetCandidateDllPaths` | The newest version wins among: `Environment.SystemDirectory`, the redistributable folder registered under `HKLM\SOFTWARE\Microsoft\GameInput` (writable only by administrators), and `AppContext.BaseDirectory`. The default search path is tried last. See [DISTRIBUTION.md](DISTRIBUTION.md#where-the-wrapper-looks-for-the-runtime). For strictest control, **load-only-from-System32** is available: `GameInputManager(logger, loadOnlyFromSystem32: true)` loads only from System32 and fails if the DLL is not there; this includes the load diagnostics. The application directory matters most here: do not install to a folder that other users can write to. |
 | **Path disclosure** | `GetLoadPaths`, `GetLastLoadError`, `GetMainPathLoadFailure` | These diagnostic APIs intentionally expose paths and error messages for support. In high-security or sandboxed environments, avoid exposing them to untrusted callers. |
 
 ---
@@ -22,7 +22,7 @@ This document describes **what is implemented** for security and safety in the G
 | Risk | Location | Mitigation implemented |
 |------|----------|-------------------------|
 | **Invalid pointers** | `GameInputDeviceInfo.displayName` / `pnpPath` | Read as null-terminated UTF-8 through a struct whose layout is pinned by tests; null pointers become empty strings. |
-| **COM vtable / method order** | `GameInputComInterfaces.cs` | Slot numbers follow the v3 header; tests call through them. See [API_ALIGNMENT.md](API_ALIGNMENT.md). |
+| **COM vtable / method order** | `GameInputComInterfaces.cs` | Slot numbers follow the v3 header; `VtableTests` checks the slot of every method. See [API_ALIGNMENT.md](API_ALIGNMENT.md). |
 | **Struct layout mismatch** | Structs passed to/from native | `NativeLayoutTests` compares sizes and offsets with values computed by a C++ compiler from Microsoft’s header. |
 
 ---
@@ -33,7 +33,7 @@ This document describes **what is implemented** for security and safety in the G
 |------|----------|-------------------------|
 | **Unbounded allocation from native count** | `GetExtraAxisIndexes`, `GetExtraButtonIndexes` | Native-derived `count` is **capped at 1024** before allocation. |
 | **Large caller-supplied buffers** | `DirectInputEscape(bufferIn, bufferOut)` | **64 KB maximum** per buffer; over limit returns failure. |
-| **Large caller-supplied buffers** | `RawDeviceReport.SetRawData(buffer)`, `GetRawData(buffer)` | **8192 bytes** maximum; over limit returns `false` or `(false, 0)`. |
+| **Large caller-supplied buffers** | `RawDeviceReport.SetRawData(buffer)`, `GetRawData(buffer)` | **8192 bytes** maximum; over limit returns `false` or 0. |
 | **Keyboard key count** | `GetKeyboardStateFromReading(reading, maxKeys)`, `GetCurrentKeyboardState` | **maxKeys capped at 1024**; default remains 256. |
 
 ---
@@ -52,7 +52,9 @@ This document describes **what is implemented** for security and safety in the G
 |------|----------|-------------------------|
 | **Use after free** | Native callbacks that arrive during or after `Dispose` | Native code gets a numeric ID, not a pointer to managed state. After `Dispose` the ID is unknown and the callback is ignored. |
 | **Unbounded queue** | Readings that arrive while the application does not dispatch | At most 1024 readings are queued; the oldest are dropped and `HasOverrunOccurred` is set. |
-| **Re-entrancy** | Callback handlers calling back into the wrapper | **Re-entrancy guard:** `UnregisterCallback` and `Dispose` throw `InvalidOperationException` if invoked from inside a `DeviceCallback` or `ReadingCallback` handler. USAGE.md and XML docs state that callbacks must not call `Dispose` or `UnregisterCallback` from within a callback. |
+| **Unbounded queue** | Device, system button and keyboard layout events while the application does not dispatch | **No cap.** These events are small and rare (a person plugs in a device or presses a button), and only recorded after the application subscribed or registered. |
+| **Retained effects** | `PlayForceFeedbackConstant(motor, durationMicroseconds, …)` | **No cap.** Each call keeps one native effect and one timer until the effect has finished, so do not pass a duration or call rate from an untrusted source. `CreateForceFeedbackEffect` gives you control over the lifetime. |
+| **Re-entrancy** | Callback handlers calling back into the wrapper | **Re-entrancy guard:** `UnregisterCallback` and `Dispose` throw `InvalidOperationException` if invoked from inside a handler of any of the four events of `GameInputManager`. USAGE.md and XML docs state that callbacks must not call `Dispose` or `UnregisterCallback` from within a callback. |
 
 ---
 

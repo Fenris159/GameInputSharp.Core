@@ -15,11 +15,17 @@ There are two ways to provide it:
 - **Installer (recommended):** run `GameInputRedist.msi` from your application’s installer, or `winget install Microsoft.GameInput` on a development machine. Microsoft’s package README says that the redistributable “can and should always be packaged with your title”.
 - **Next to your application:** copy `GameInputRedist.dll` for your architecture from the 4.1 package into your application’s folder.
 
-At run time the wrapper looks in the same places as Microsoft’s own loader and uses the **newest version** it finds:
+### Where the wrapper looks for the runtime
+
+The wrapper collects the DLLs from these places and tries them in order of their file version, newest first. If two have the same version, the one further down the list wins.
 
 1. **System32:** `GameInput.dll` (part of Windows) and `GameInputRedist.dll`
-2. The folder that the redistributable’s installer registered under `HKLM\SOFTWARE\Microsoft\GameInput`
-3. The application directory (next to your exe)
+2. `GameInputRedist.dll` in the folder that the redistributable’s installer registered under `HKLM\SOFTWARE\Microsoft\GameInput`
+3. `GameInput.dll` and `GameInputRedist.dll` in the application directory (next to your exe)
+
+If none of them works, it asks Windows for `GameInput.dll` on the default search path. With `loadOnlyFromSystem32: true`, only the first place counts.
+
+This is based on the loader in Microsoft.GameInput 4.1. That one accepts only `GameInputRedist.dll` in the application directory, and it does not try the next DLL if the newest one fails.
 
 The runtime must be version 3.0 or later. A newer runtime works with this wrapper, because GameInput keeps supporting older API versions.
 

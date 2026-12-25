@@ -11,7 +11,7 @@ This document describes how **GameInputSharp.Core** aligns with [Microsoft's off
 ### Entry point and initialization
 
 - The wrapper calls the DLL export **GameInputInitialize** with the interface ID of the v3 `IGameInput`. `GameInputCreate` in the v3 header is an inline function that does the same through Microsoft’s loader library; the DLL’s own `GameInputCreate` export is the old v0 entry point and is not used.
-- The runtime is located as in Microsoft’s loader source (`native/src/GameInput.cpp` in the package). See [DISTRIBUTION.md](DISTRIBUTION.md).
+- The runtime is located like Microsoft’s loader in Microsoft.GameInput 4.1 does it (`native/src/GameInput.cpp` in the package), with a few more places to look. See [DISTRIBUTION.md](DISTRIBUTION.md#where-the-wrapper-looks-for-the-runtime).
 
 ### COM calls
 
@@ -21,7 +21,8 @@ This document describes how **GameInputSharp.Core** aligns with [Microsoft's off
 
 ### Device enumeration
 
-- One device callback stays registered for the lifetime of the manager, with **blocking enumeration** and a filter for all v3 input kinds. A filter of 0 (GameInputKindUnknown) matches no device. The list of connected devices is kept up to date by later callbacks.
+- One device callback stays registered from the first use until the manager is disposed. It keeps the list for `GetDevices()` and feeds `DeviceCallback`, so both always agree. The filter contains every v3 input kind except `GameInputKindRawDeviceReport`, because the wrapper has no class for devices that offer nothing else. A filter of 0 (GameInputKindUnknown) matches no device.
+- `GetDevices()` uses **blocking enumeration**, which takes about one second. `DispatchCallbacks` uses asynchronous enumeration, so it does not block a game loop. If it has been running for two seconds, `GetDevices()` relies on its list and does not enumerate again.
 
 ### GameInputDeviceInfo and strings
 
@@ -29,7 +30,7 @@ This document describes how **GameInputSharp.Core** aligns with [Microsoft's off
 
 ### Struct layouts
 
-- All structs that cross the boundary are blittable. `bool` in the native API is one byte. `NativeLayoutTests` compares their sizes and offsets with values that a C++ compiler computed from Microsoft’s 3.4 header.
+- All structs that cross the boundary are blittable. `bool` in the native API is one byte. `NativeLayoutTests` compares the size and the field offsets of each one with values that a C++ compiler computed from Microsoft’s 3.4 header.
 
 ---
 
@@ -49,7 +50,7 @@ What is not covered at all is listed in [AUDIT.md](AUDIT.md).
 ## Checklist for future changes
 
 - [ ] Any new GameInput entry point or COM method: confirm name and signature against Microsoft docs (learn.microsoft.com/gaming/gdk/docs/reference/input/gameinput/...).
-- [ ] Structs passed to or from native: verify layout (field order, sizes, padding) against GameInput.h and add it to `NativeLayoutTests`.
-- [ ] New COM methods: take the slot number from the header and add the method to `FakeGameInput`, so that a test calls it.
+- [ ] Structs passed to or from native: verify layout (field order, sizes, padding) against GameInput.h and add size and offsets to `NativeLayoutTests`.
+- [ ] New COM methods: take the slot number from the header and add a call to `VtableTests`, which fails if one is missing. Add the method to `FakeGameInput` if the wrapper does more than pass its result on.
 - [ ] String encoding: GameInputDeviceInfo and other doc-specified strings are UTF-8 unless stated otherwise.
 - [ ] Enums and constants: use values from official docs or GameInput.h to avoid mismatches with the runtime.

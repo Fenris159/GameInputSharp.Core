@@ -18,7 +18,7 @@ Universal, idiomatic C# wrapper for **Microsoft.GameInput**. Targets .NET 8, 9 a
 **This is a third-party C# wrapper library.** It requires the official **Microsoft.GameInput** NuGet package. Not affiliated with, endorsed by, or supported by Microsoft Corporation. Intended for Windows PC development.
 
 - **Dependency:** Use only the [Microsoft.GameInput NuGet package](https://www.nuget.org/packages/Microsoft.GameInput). Do not depend on the full GDK or Xbox-specific libraries.
-- **Redistribution:** You must redistribute **gameinput.dll** (and any other runtime files) according to [Microsoft's rules](https://learn.microsoft.com/en-us/gaming/gdk/). See the Microsoft.GameInput package and documentation for current redistribution requirements.
+- **Redistribution:** Your application must bring the GameInput runtime along, according to Microsoft's rules: include **GameInputRedist.msi** from the Microsoft.GameInput package in your installer. See the documentation of that package for current requirements.
 - **How the wrapper and Microsoft.GameInput relate:** The developer adds the official Microsoft NuGet (or gets it automatically when adding GameInputSharp.Core). This repo and the GameInputSharp.Core package do **not** bundle or repackage Microsoft’s files; they only declare a dependency so NuGet pulls Microsoft.GameInput from nuget.org. See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
 
 ---
@@ -68,7 +68,7 @@ foreach (var device in devices)
 
 ## Namespaces
 
-- **GameInputSharp.Core** — Low-level interop (COM/P-Invoke, device enumeration, rumble).
+- **GameInputSharp.Core** — Low-level interop. Internal, not part of the public API.
 - **GameInputSharp.Abstractions** — `GameInputManager`, `IInputDevice`, `IHapticEffect`.
 - **GameInputSharp.Devices** — Gamepads and other controllers, keyboards, mice.
 - **GameInputSharp.Haptics** — Basic rumble and advanced waveforms (up to 8 locations per device).

@@ -24,8 +24,9 @@ On Linux or macOS, add `-p:EnableWindowsTargeting=true`.
 
 | Tests | Contents |
 |-------|----------|
-| **FakeRuntimeTests** (CI) | The whole wrapper against `FakeGameInput`, an in-memory GameInput with real COM vtables and reference counts: enumeration (including issue #2), connect and disconnect, polling, callbacks, reading history, mapper, haptics, wait handle, leaks, behavior after dispose |
-| **NativeLayoutTests** (CI) | Sizes and offsets of all native structs against values that a C++ compiler computed from Microsoft’s 3.4 header |
+| **FakeRuntimeTests** (CI) | The whole wrapper against `FakeGameInput`, an in-memory GameInput with real COM vtables and reference counts: enumeration (including issue #2), connect and disconnect, polling, callbacks, reading history, mapper, haptics, wait handle, several managers, leaks, behavior after dispose |
+| **NativeLayoutTests** (CI) | Size and field offsets of every native struct against values that a C++ compiler computed from Microsoft’s 3.4 header |
+| **VtableTests** (CI) | Every native method that the wrapper can call goes to the slot that Microsoft’s 3.4 header gives it |
 | **GameInputManagerTests**, **DeviceWrapperTests** | Argument checks, behavior after dispose, constants; tests in the `Hardware` category use the real runtime |
 
 Tests in the `Hardware` category pass without checking anything when no device is found.
@@ -38,8 +39,10 @@ Tests in the `Hardware` category pass without checking anything when no device i
 
 | Run | Result |
 |-----|--------|
-| All tests on .NET 8, 9 and 10, Linux; no runtime, so the Hardware tests find no devices | 93 of 93 passed on each (83 of them CI) |
-| All tests on Windows builds of .NET 8, 9 and 10 under Wine, each with GameInput 3.4 and 4.1; keyboard, mouse and gamepad present | 93 of 93 passed in all six runs |
+| All tests on .NET 10, Linux; no runtime, so the Hardware tests find no devices | 107 of 107 passed (97 of them CI) |
+| All tests on Windows builds of .NET 8, 9 and 10 under Wine, each with GameInput 3.4 and 4.1; keyboard, mouse, virtual gamepad and an Xbox Elite Series 2 present | 107 of 107 passed in all six runs |
+
+GitHub Actions runs the CI tests on Windows Server with .NET 8, 9 and 10 for every pull request.
 
 Not run yet: Windows with physical devices.
 

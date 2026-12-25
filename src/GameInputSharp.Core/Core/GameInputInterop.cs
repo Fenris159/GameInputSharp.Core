@@ -2,7 +2,6 @@
 // This is a third-party C# wrapper library. It requires the official Microsoft.GameInput NuGet package.
 // Not affiliated with, endorsed by, or supported by Microsoft Corporation. Intended for Windows PC development.
 
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -38,11 +37,12 @@ internal static unsafe partial class GameInputInterop
     }
 
     /// <summary>When DLL exists but load failed: tries LoadLibraryEx and returns the Win32 error code and message.</summary>
-    public static (int Win32Error, string Message) GetLastLoadError()
+    /// <param name="loadOnlyFromSystem32">The load policy of the caller; a diagnostic must not load a DLL that the policy excludes.</param>
+    public static (int Win32Error, string Message) GetLastLoadError(bool loadOnlyFromSystem32)
     {
         if (!OperatingSystem.IsWindows())
             return (0, string.Empty);
-        string? pathToTry = GetCandidateDllPaths(loadOnlyFromSystem32: false).FirstOrDefault();
+        string? pathToTry = GetCandidateDllPaths(loadOnlyFromSystem32).FirstOrDefault();
         if (string.IsNullOrEmpty(pathToTry))
             return (0, "No DLL found to try.");
         IntPtr h = LoadLibraryExW(pathToTry!, IntPtr.Zero, 0);
@@ -62,7 +62,7 @@ internal static unsafe partial class GameInputInterop
     private const int MaxDirectInputEscapeBufferSize = 65536;  // 64 KB per buffer
     private const int MaxPlatformStringLength = 2048;
 
-    /// <summary>Diagnostic: paths checked for GameInput DLL and process bitness. Use when DLL fails to load to verify 32/64-bit and path.</summary>
+    /// <summary>Diagnostic: where Windows and Microsoft's installer put the runtime, and process bitness. Does not cover the application directory.</summary>
     public static (string GameInputDllPath, string GameInputRedistPath, bool GameInputDllExists, bool GameInputRedistExists, bool Is64BitProcess) GetLoadPaths()
     {
         if (!OperatingSystem.IsWindows())
@@ -77,9 +77,10 @@ internal static unsafe partial class GameInputInterop
 
     /// <summary>Diagnostic: reports whether a GameInput DLL loaded and the HRESULT from GameInputInitialize. Does not retain the COM object.</summary>
     /// <returns>DllLoaded true if a native DLL was loaded; InitHResult is 0 on success, or the HRESULT from GameInputInitialize, or -1 if the DLL has no GameInputInitialize export (older than GameInput 3.0).</returns>
-    public static (bool DllLoaded, int InitHResult) GetLoadDiagnostics()
+    /// <param name="loadOnlyFromSystem32">The load policy of the caller.</param>
+    public static (bool DllLoaded, int InitHResult) GetLoadDiagnostics(bool loadOnlyFromSystem32)
     {
-        using IGameInput? gameInput = TryCreateGameInput(loadOnlyFromSystem32: false, out bool dllLoaded, out int hr);
+        using IGameInput? gameInput = TryCreateGameInput(loadOnlyFromSystem32, out bool dllLoaded, out int hr);
         return (dllLoaded, hr);
     }
 
@@ -92,6 +93,7 @@ internal static unsafe partial class GameInputInterop
     {
         dllLoaded = false;
         hresult = 0;
+        s_loadFailure = default;
         if (!OperatingSystem.IsWindows())
             return null;
 
@@ -135,9 +137,10 @@ internal static unsafe partial class GameInputInterop
     }
 
     /// <summary>
-    /// Finds the GameInput runtimes on this machine in the order they should be tried. Follows LoadGameInputDll in Microsoft's
-    /// GameInput.cpp: inbox (System32), redistributable (System32 or the folder registered by its installer) and a copy next to
-    /// the application compete on file version, and a tie goes to the later one.
+    /// Finds the GameInput runtimes on this machine in the order they should be tried. Based on LoadGameInputDll in the
+    /// GameInput.cpp of Microsoft.GameInput 4.1: inbox (System32), redistributable (System32 or the folder registered by its
+    /// installer) and a GameInputRedist.dll next to the application compete on file version, and a tie goes to the later one.
+    /// In addition, this accepts a GameInput.dll next to the application, and tries the next candidate if one does not work.
     /// </summary>
     private static List<string> GetCandidateDllPaths(bool loadOnlyFromSystem32)
     {
@@ -194,62 +197,31 @@ internal static unsafe partial class GameInputInterop
         }
     }
 
-    // Callback contexts. Native code gets an ID instead of a GCHandle, so a callback that is still in flight after its
-    // registration was removed finds nothing here instead of dereferencing a freed handle.
-    private static readonly ConcurrentDictionary<IntPtr, object> s_callbackContexts = new();
-    private static long s_lastContextId;
-
-    /// <summary>Makes a sink reachable from native callbacks. Pass the returned ID to Register*Callback and call <see cref="RemoveCallbackContext"/> after unregistering.</summary>
-    public static IntPtr AddCallbackContext(object sink)
-    {
-        var id = (IntPtr)Interlocked.Increment(ref s_lastContextId);
-        s_callbackContexts[id] = sink;
-        return id;
-    }
-
-    public static void RemoveCallbackContext(IntPtr contextId) => s_callbackContexts.TryRemove(contextId, out _);
-
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static void OnDeviceCallback(ulong callbackToken, IntPtr context, IntPtr device, ulong timestamp, uint currentStatus, uint previousStatus)
     {
-        try
-        {
-            if (s_callbackContexts.TryGetValue(context, out object? sink))
-                ((IDeviceCallbackSink)sink).OnDevice(device, timestamp, currentStatus, previousStatus);
-        }
+        try { CallbackSink.Find<DeviceTracker>(context)?.OnDevice(device, timestamp, currentStatus, previousStatus); }
         catch { /* an exception must not unwind into native code */ }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static void OnReadingCallback(ulong callbackToken, IntPtr context, IntPtr reading)
     {
-        try
-        {
-            if (s_callbackContexts.TryGetValue(context, out object? sink))
-                ((ReadingQueue)sink).Enqueue(reading);
-        }
+        try { CallbackSink.Find<ReadingQueue>(context)?.Enqueue(callbackToken, reading); }
         catch { /* an exception must not unwind into native code */ }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static void OnSystemButtonCallback(ulong callbackToken, IntPtr context, IntPtr device, ulong timestamp, uint currentButtons, uint previousButtons)
     {
-        try
-        {
-            if (s_callbackContexts.TryGetValue(context, out object? sink))
-                ((ConcurrentQueue<SystemButtonEventArgs>)sink).Enqueue(new SystemButtonEventArgs(GetDeviceIdFromPtr(device), timestamp, currentButtons, previousButtons));
-        }
+        try { CallbackSink.Find<EventQueue<SystemButtonEventArgs>>(context)?.Enqueue(callbackToken, new SystemButtonEventArgs(GetDeviceIdFromPtr(device), timestamp, currentButtons, previousButtons)); }
         catch { /* an exception must not unwind into native code */ }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static void OnKeyboardLayoutCallback(ulong callbackToken, IntPtr context, IntPtr device, ulong timestamp, uint currentLayout, uint previousLayout)
     {
-        try
-        {
-            if (s_callbackContexts.TryGetValue(context, out object? sink))
-                ((ConcurrentQueue<KeyboardLayoutEventArgs>)sink).Enqueue(new KeyboardLayoutEventArgs(GetDeviceIdFromPtr(device), timestamp, currentLayout, previousLayout));
-        }
+        try { CallbackSink.Find<EventQueue<KeyboardLayoutEventArgs>>(context)?.Enqueue(callbackToken, new KeyboardLayoutEventArgs(GetDeviceIdFromPtr(device), timestamp, currentLayout, previousLayout)); }
         catch { /* an exception must not unwind into native code */ }
     }
 
@@ -257,37 +229,24 @@ internal static unsafe partial class GameInputInterop
     /// <param name="gameInput">IGameInput instance.</param>
     /// <param name="statusFilter">GameInputDeviceStatus flags to report changes of.</param>
     /// <param name="enumerationKind">Blocking (initial callbacks run before this returns) or async.</param>
-    /// <param name="contextId">ID of an <see cref="IDeviceCallbackSink"/> from <see cref="AddCallbackContext"/>.</param>
+    /// <param name="sink">Receives the callbacks.</param>
     /// <param name="token">Receives the callback token for <see cref="UnregisterCallback"/>.</param>
-    public static bool RegisterDeviceCallback(IGameInput gameInput, uint statusFilter, int enumerationKind, IntPtr contextId, out ulong token) =>
+    /// <returns>The HRESULT.</returns>
+    public static int RegisterDeviceCallback(IGameInput gameInput, uint statusFilter, int enumerationKind, DeviceTracker sink, out ulong token) =>
         // The kind filter means "supports at least one of these", so GameInputKindUnknown (0) would never match anything.
-        gameInput.RegisterDeviceCallback(IntPtr.Zero, GameInputNative.GameInputKindAllDevices, statusFilter, enumerationKind, contextId, &OnDeviceCallback, out token) == S_OK;
+        gameInput.RegisterDeviceCallback(IntPtr.Zero, GameInputNative.GameInputKindAllDevices, statusFilter, enumerationKind, sink.ContextId, &OnDeviceCallback, out token);
 
-    /// <summary>Registers for reading callbacks (new input readings).</summary>
-    /// <param name="gameInput">IGameInput instance.</param>
-    /// <param name="devicePtr">Device to receive readings from.</param>
-    /// <param name="inputKind">Input kinds to report.</param>
-    /// <param name="contextId">ID of a <see cref="ReadingQueue"/> from <see cref="AddCallbackContext"/>.</param>
-    /// <param name="token">Receives the callback token.</param>
-    public static bool RegisterReadingCallback(IGameInput gameInput, IntPtr devicePtr, uint inputKind, IntPtr contextId, out ulong token) =>
-        gameInput.RegisterReadingCallback(devicePtr, inputKind, contextId, &OnReadingCallback, out token) == S_OK;
+    /// <summary>Registers for new input readings of a device. Returns the HRESULT.</summary>
+    public static int RegisterReadingCallback(IGameInput gameInput, IntPtr devicePtr, uint inputKind, ReadingQueue sink, out ulong token) =>
+        gameInput.RegisterReadingCallback(devicePtr, inputKind, sink.ContextId, &OnReadingCallback, out token);
 
-    /// <summary>Registers for system button (e.g. Xbox) callbacks.</summary>
-    /// <param name="gameInput">IGameInput instance.</param>
-    /// <param name="devicePtr">Device to receive button events from.</param>
-    /// <param name="buttonFilter">GameInputSystemButtons flags; 0 matches no button.</param>
-    /// <param name="contextId">ID of a queue of <see cref="SystemButtonEventArgs"/> from <see cref="AddCallbackContext"/>.</param>
-    /// <param name="token">Receives the callback token.</param>
-    public static bool RegisterSystemButtonCallback(IGameInput gameInput, IntPtr devicePtr, uint buttonFilter, IntPtr contextId, out ulong token) =>
-        gameInput.RegisterSystemButtonCallback(devicePtr, buttonFilter, contextId, &OnSystemButtonCallback, out token) == S_OK;
+    /// <summary>Registers for system button (e.g. Xbox) callbacks. A filter of 0 matches no button. Returns the HRESULT.</summary>
+    public static int RegisterSystemButtonCallback(IGameInput gameInput, IntPtr devicePtr, uint buttonFilter, EventQueue<SystemButtonEventArgs> sink, out ulong token) =>
+        gameInput.RegisterSystemButtonCallback(devicePtr, buttonFilter, sink.ContextId, &OnSystemButtonCallback, out token);
 
-    /// <summary>Registers for keyboard layout change callbacks.</summary>
-    /// <param name="gameInput">IGameInput instance.</param>
-    /// <param name="devicePtr">Keyboard to receive layout changes from.</param>
-    /// <param name="contextId">ID of a queue of <see cref="KeyboardLayoutEventArgs"/> from <see cref="AddCallbackContext"/>.</param>
-    /// <param name="token">Receives the callback token.</param>
-    public static bool RegisterKeyboardLayoutCallback(IGameInput gameInput, IntPtr devicePtr, IntPtr contextId, out ulong token) =>
-        gameInput.RegisterKeyboardLayoutCallback(devicePtr, contextId, &OnKeyboardLayoutCallback, out token) == S_OK;
+    /// <summary>Registers for keyboard layout change callbacks. Returns the HRESULT.</summary>
+    public static int RegisterKeyboardLayoutCallback(IGameInput gameInput, IntPtr devicePtr, EventQueue<KeyboardLayoutEventArgs> sink, out ulong token) =>
+        gameInput.RegisterKeyboardLayoutCallback(devicePtr, sink.ContextId, &OnKeyboardLayoutCallback, out token);
 
     /// <summary>Unregisters any callback by token.</summary>
     public static bool UnregisterCallback(IGameInput gameInput, ulong token)
@@ -336,48 +295,34 @@ internal static unsafe partial class GameInputInterop
         catch { /* ignore */ }
     }
 
-    private static int _lastTryLoadWin32Error;
-    private static string? _lastTryLoadException;
+    // The first failure of the last attempt to create GameInput. The newest DLL is tried first, so this is the one that matters.
+    private static (int Win32Error, string? Exception) s_loadFailure;
 
-    /// <summary>After init fails with DLL loaded false: returns the Win32 error and/or exception from the main load path (TryLoadByPath). Use to see why the main path failed while GetLastLoadError may succeed when called later.</summary>
+    /// <summary>After init fails: returns the first Win32 error or exception of the last load attempt, i.e. the one of the newest DLL, and clears it.</summary>
     public static (int Win32Error, string? ExceptionMessage) GetMainPathLoadFailure()
     {
-        int err = _lastTryLoadWin32Error;
-        string? ex = _lastTryLoadException;
-        _lastTryLoadWin32Error = 0;
-        _lastTryLoadException = null;
-        return (err, ex);
+        var failure = s_loadFailure;
+        s_loadFailure = default;
+        return failure;
     }
 
     private static bool TryLoadByPath(string fullPath, out IntPtr handle)
     {
         handle = IntPtr.Zero;
-        _lastTryLoadWin32Error = 0;
-        _lastTryLoadException = null;
-        if (string.IsNullOrEmpty(fullPath))
-            return false;
         try
         {
-            if (!File.Exists(fullPath))
-            {
-                _lastTryLoadException = $"File.Exists false: {fullPath}";
-                return false;
-            }
-            if (OperatingSystem.IsWindows())
-            {
-                handle = LoadLibraryExW(fullPath, IntPtr.Zero, 0);
-                if (handle != IntPtr.Zero)
-                    return true;
-                _lastTryLoadWin32Error = Marshal.GetLastWin32Error();
-                return false;
-            }
-            return NativeLibrary.TryLoad(fullPath, out handle);
+            handle = LoadLibraryExW(fullPath, IntPtr.Zero, 0);
+            if (handle != IntPtr.Zero)
+                return true;
+            if (s_loadFailure == default)
+                s_loadFailure = (Marshal.GetLastWin32Error(), null);
         }
         catch (Exception ex)
         {
-            _lastTryLoadException = ex.Message;
-            return false;
+            if (s_loadFailure == default)
+                s_loadFailure = (0, ex.Message);
         }
+        return false;
     }
 
     /// <summary>Gets the native device info struct. Valid while the caller holds a reference to the device.</summary>
@@ -712,7 +657,7 @@ internal static unsafe partial class GameInputInterop
         catch { /* ignore */ }
     }
 
-    /// <summary>Releases a device pointer obtained from EnumerateDevices.</summary>
+    /// <summary>Releases one reference to a device.</summary>
     public static void ReleaseDevice(IntPtr devicePtr)
     {
         if (devicePtr != IntPtr.Zero)

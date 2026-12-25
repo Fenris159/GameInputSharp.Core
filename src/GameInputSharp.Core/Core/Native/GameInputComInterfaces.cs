@@ -9,8 +9,10 @@
 //  - C++ bool is one byte; the RCW default (4-byte BOOL) can read garbage from the upper bytes.
 //  - Built-in COM interop is not available in trimmed or NativeAOT applications.
 //
+// The types have the names of the native interfaces (hence the I), but they are wrappers around a pointer.
+//
 // Slot numbers are the position in the native interface, counting the three IUnknown methods. Struct layouts must match
-// the header exactly; tests/GameInputSharp.Tests/NativeLayoutTests.cs pins them to values taken from the C++ compiler.
+// the header exactly. VtableTests.cs and NativeLayoutTests.cs in tests/GameInputSharp.Tests pin both to the header.
 
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
