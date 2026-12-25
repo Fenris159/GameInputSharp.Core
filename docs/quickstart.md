@@ -6,10 +6,10 @@ Get GameInputSharp.Core running in a few minutes: add packages, create a manager
 
 ## 1. Create a project and add packages
 
-Create a **console app** (or any .NET 8+ Windows app):
+Create a **console app** (or any Windows app on .NET 8 or later):
 
 ```bash
-dotnet new console -n MyGameInputApp -f net8.0
+dotnet new console -n MyGameInputApp -f net10.0
 cd MyGameInputApp
 ```
 
@@ -24,12 +24,12 @@ Or in the `.csproj`:
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="GameInputSharp.Core" Version="1.0.1" />
+  <PackageReference Include="GameInputSharp.Core" Version="2.0.0" />
   <PackageReference Include="Microsoft.GameInput" Version="3.4.218" />
 </ItemGroup>
 ```
 
-Target **.NET 8+** and run on **Windows** for device enumeration. Other targets build but return no devices.
+Target **.NET 8 or later** and run on **Windows** for device enumeration. On other systems the library loads but returns no devices.
 
 ---
 
@@ -57,7 +57,9 @@ foreach (var device in devices)
 }
 ```
 
-Run on a machine with the **GameInput runtime** installed (e.g. Windows with GameInput inbox, or `winget install Microsoft.GameInput`). If the runtime is missing, `GetDevices()` returns an empty list and does **not** throw.
+Run on a machine with the **GameInput runtime** installed (`winget install Microsoft.GameInput`). If the runtime is missing, `GetDevices()` returns an empty list and does **not** throw.
+
+The first `GetDevices()` call takes about one second, because GameInput needs that long to discover the devices. Call it once while loading, not every frame.
 
 ---
 
@@ -101,13 +103,15 @@ Subscribe to `DeviceCallback` and call `DispatchCallbacks` from your game loop:
 ```csharp
 manager.DeviceCallback += (sender, args) =>
 {
-    bool connected = (args.CurrentStatus & 0x1) != 0; // GameInputDeviceStatus.Connected
+    bool connected = (args.CurrentStatus & GameInputDeviceStatus.Connected) != 0;
     Console.WriteLine($"Device {args.DeviceId}: {(connected ? "Connected" : "Disconnected")}");
 };
 
 // Each frame:
 manager.DispatchCallbacks(quotaMicroseconds: 1000);
 ```
+
+The first dispatch reports the devices that are already connected. After a change, call `GetDevices()` again.
 
 ---
 

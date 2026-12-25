@@ -1,53 +1,79 @@
 # GameInputSharp.Core Unity integration
 
-Use GameInputSharp.Core in a Unity project by referencing the GameInputSharp.Core library (or the project) and calling it from C# scripts.
+**Current Unity releases cannot load GameInputSharp.Core.** Their players run C# on Mono or IL2CPP and support assemblies up to .NET Standard 2.1, while this library needs .NET 8 or later. Unity has announced a CoreCLR-based player with .NET 10 for Unity 6.8. The script below is a starting point for that version and has not been tested.
+
+## Requirements
+
+- A Unity version whose player runs on .NET 8 or later
+- Windows with the GameInput runtime
 
 ## Setup
 
-1. **Copy or reference the library**
-   - Build GameInputSharp.Core and copy `GameInputSharp.Core.dll` (and dependencies) into your Unity project `Assets/Plugins`, or
-   - Use a Unity-compatible .NET version: GameInputSharp.Core targets net8.0; Unity 6+ supports .NET 8. Ensure your Unity project is set to .NET 8.
+1. Copy `GameInputSharp.Core.dll` and `Microsoft.Extensions.Logging.Abstractions.dll` (with its dependencies) into `Assets/Plugins`.
+2. Install the GameInput runtime where the game runs (`winget install Microsoft.GameInput`).
+3. Add the script to a GameObject.
 
-2. **Add Microsoft.GameInput**
-   - Add the [Microsoft.GameInput NuGet](https://www.nuget.org/packages/Microsoft.GameInput) package (e.g. via NuGetForUnity or by copying the package contents). Unity must have the native GameInput runtime available on Windows.
-
-3. **Redistribute gameinput.dll**
-   - Bundle the GameInput runtime with your build per Microsoft’s redistribution terms.
-
-## Usage
-
-In any MonoBehaviour, create a `GameInputManager` (e.g. in `Awake` or `Start`) and call `GetDevices()` each frame or when needed. Use `GamepadDevice.Haptics.SetVibration(left, right)` for rumble.
+## Example script
 
 ```csharp
+using UnityEngine;
 using GameInputSharp.Abstractions;
 using GameInputSharp.Devices;
 
 public class GameInputProvider : MonoBehaviour
 {
     private GameInputManager _manager;
+    private GamepadDevice _gamepad;
+    private bool _devicesChanged = true;
 
     void Start()
     {
         _manager = new GameInputManager();
+        _manager.DeviceCallback += (_, _) => _devicesChanged = true;
     }
 
     void Update()
     {
-        foreach (var d in _manager.GetDevices())
+        _manager.DispatchCallbacks();
+        if (_devicesChanged)
         {
-            if (d is GamepadDevice gamepad)
-                gamepad.Haptics.SetVibration(0.5f, 0.5f); // example
+            _devicesChanged = false;
+            FindGamepad();  // the first call takes about a second
+        }
+
+        if (_gamepad != null && _manager.GetCurrentGamepadState(_gamepad) is { } state)
+        {
+            bool a = (state.Buttons & (uint)GameInputGamepadButtons.A) != 0;
+            float rumble = a ? 0.5f : 0f;
+            _gamepad.Haptics.SetVibration(rumble, rumble);
         }
     }
 
-    void OnDestroy() => _manager?.Dispose();
+    private void FindGamepad()
+    {
+        _gamepad?.Dispose();
+        _gamepad = null;
+        foreach (var device in _manager.GetDevices())
+        {
+            if (_gamepad == null && device is GamepadDevice gamepad)
+                _gamepad = gamepad;
+            else
+                device.Dispose();
+        }
+    }
+
+    void OnDestroy()
+    {
+        _gamepad?.Dispose();
+        _manager?.Dispose();
+    }
 }
 ```
 
-## Input System override (optional)
+The script looks for devices again only when `DeviceCallback` reports a change, polls the gamepad every frame, and rumbles while A is held.
 
-To integrate with Unity’s Input System, implement a custom `InputProvider` or use GameInputSharp as a backing source and push state into Unity’s input APIs. This is left as an integration exercise.
+For mouse, keyboard and other controllers see the [Full usage guide](../../docs/USAGE.md).
 
 ## Platform
 
-GameInput is Windows-only. On other platforms, `GetDevices()` will return an empty list.
+GameInput is Windows-only. On other platforms, `GetDevices()` returns an empty list.

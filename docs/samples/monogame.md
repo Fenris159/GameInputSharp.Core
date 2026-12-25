@@ -12,45 +12,46 @@ dotnet run --project samples/GameInputSharp.Samples.MonoGame/GameInputSharp.Samp
 
 ## Requirements
 
-- .NET 8, Windows
+- .NET 10, Windows
 - [MonoGame.Framework.WindowsDX](https://www.nuget.org/packages/MonoGame.Framework.WindowsDX)
 - GameInput runtime on the machine
 
 ## Pattern
 
-- **Initialize:** Create `GameInputManager` in `Initialize()`.
-- **Update:** Each frame, call `GetDevices()` and use gamepads (e.g. rumble).
-- **UnloadContent:** Dispose the manager.
+- **Initialize:** Creates a `GameInputManager` and gets the gamepads once.
+- **Update:** Calls `DispatchCallbacks`, looks for gamepads again only when `DeviceCallback` reported a change, and polls each gamepad. While A is held, the gamepad rumbles and the background turns green.
+- **UnloadContent:** Disposes the gamepads and the manager.
 
 ```csharp
 protected override void Initialize()
 {
     _gameInputManager = new GameInputManager();
+    _gameInputManager.DeviceCallback += (_, _) => _devicesChanged = true;
+    RefreshGamepads();  // the first call waits until GameInput has found the devices (about a second)
     base.Initialize();
 }
 
 protected override void Update(GameTime gameTime)
 {
-    if (_gameInputManager != null)
+    _gameInputManager.DispatchCallbacks();
+    if (_devicesChanged)
     {
-        var devices = _gameInputManager.GetDevices();
-        foreach (var d in devices)
-        {
-            if (d is GamepadDevice gamepad && gamepad.IsConnected)
-                gamepad.Haptics.SetVibration(0.5f, 0.5f);
-        }
+        _devicesChanged = false;
+        RefreshGamepads();
+    }
+
+    foreach (var gamepad in _gamepads)
+    {
+        if (_gameInputManager.GetCurrentGamepadState(gamepad) is not { } state) continue;
+        bool pressed = (state.Buttons & (uint)GameInputGamepadButtons.A) != 0;
+        float rumble = pressed ? 0.5f : 0f;
+        gamepad.Haptics.SetVibration(rumble, rumble);
     }
     base.Update(gameTime);
 }
-
-protected override void UnloadContent()
-{
-    _gameInputManager?.Dispose();
-    base.UnloadContent();
-}
 ```
 
-For polling current state and callbacks, see the [Full usage guide](../USAGE.md).
+See the [Full usage guide](../USAGE.md) and [Compatibility](../COMPATIBILITY.md).
 
 ---
 

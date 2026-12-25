@@ -1,6 +1,6 @@
 # GameInputSharp.Core
 
-Universal, idiomatic C# wrapper for **Microsoft.GameInput**. Targets .NET 8+ with optional shims for Unity, MonoGame, Godot C#, Stride, and WPF/WinUI. This package covers game and desktop input, haptics, and device callbacks.
+Universal, idiomatic C# wrapper for **Microsoft.GameInput**. Targets .NET 8, 9 and 10, for use in plain .NET, WPF/WinUI, MonoGame, Godot C# and Stride applications on Windows. This package covers game and desktop input, haptics, and device callbacks.
 
 Package: [GameInputSharp.Core on NuGet.org](https://www.nuget.org/packages/GameInputSharp.Core/)
 
@@ -12,7 +12,7 @@ Repository: [github.com/Fenris159/GameInputSharp.Core](https://github.com/Fenris
 
 - **Dependency:** Use only the [Microsoft.GameInput NuGet package](https://www.nuget.org/packages/Microsoft.GameInput). Do not depend on the full GDK or Xbox-specific libraries.
 - **Redistribution:** You must redistribute **gameinput.dll** and any other runtime files according to Microsoft's rules. See the Microsoft.GameInput package and documentation for current redistribution requirements.
-- **Runtime:** The Microsoft.GameInput NuGet package does not ship the runtime DLL. The GameInput runtime must be available on the target Windows machine.
+- **Runtime:** The wrapper needs the GameInput runtime 3.0 or later on the target machine. Install the redistributable with your application (`GameInputRedist.msi` from the Microsoft.GameInput package, or `winget install Microsoft.GameInput`). The GameInput.dll that ships with Windows can be too old.
 
 ## Setup
 
@@ -25,10 +25,12 @@ dotnet add package GameInputSharp.Core
 Or add a package reference:
 
 ```xml
-<PackageReference Include="GameInputSharp.Core" Version="1.0.1" />
+<PackageReference Include="GameInputSharp.Core" Version="2.0.0" />
 ```
 
-Target **.NET 8+**. Full device support requires Windows and the GameInput runtime.
+Target **.NET 8 or later**. **Version 2.0 is the last one that supports .NET 8 and .NET 9.** Microsoft ended support for both in November 2026; later versions of this library need .NET 10 or newer. Full device support requires Windows and the GameInput runtime.
+
+Upgrading from 1.x? See the breaking changes for 2.0.0 in `CHANGELOG.md`.
 
 ## Quick start
 
@@ -43,8 +45,11 @@ foreach (var device in devices)
     Console.WriteLine($"{device.DisplayName} - {device.DeviceId}");
     if (device is GamepadDevice gamepad)
         gamepad.Haptics.SetVibration(0.5f, 0.5f);
+    device.Dispose(); // you own the devices
 }
 ```
+
+The first `GetDevices()` call takes about one second, because GameInput needs that long to discover the devices. Call it once while loading, not every frame.
 
 ## Included docs
 

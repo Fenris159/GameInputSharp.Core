@@ -17,6 +17,7 @@ foreach (var device in manager.GetDevices())
     if (device is GamepadDevice) Console.WriteLine("  Type: Gamepad");
     else if (device is KeyboardDevice) Console.WriteLine("  Type: Keyboard");
     else if (device is MouseDevice) Console.WriteLine("  Type: Mouse");
+    device.Dispose();
 }
 ```
 
@@ -28,6 +29,7 @@ foreach (var device in manager.GetDevices())
 var gamepad = manager.GetDevices().OfType<GamepadDevice>().FirstOrDefault();
 if (gamepad == null) return;
 
+// Each frame:
 GamepadState? state = manager.GetCurrentGamepadState(gamepad);
 if (state == null) return;
 
@@ -71,6 +73,7 @@ manager.DeviceCallback += (sender, args) =>
 {
     bool connected = (args.CurrentStatus & GameInputDeviceStatus.Connected) != 0;
     Console.WriteLine($"Device {args.DeviceId}: {(connected ? "Connected" : "Disconnected")}");
+    devicesChanged = true;  // then call GetDevices() again from your game loop
 };
 // In game loop:
 manager.DispatchCallbacks(1000);
@@ -135,6 +138,8 @@ if (found && device != null)
 
 ## Controllable force-feedback effect
 
+Needs a device with force feedback motors (typically a racing wheel or flight stick). Returns null for other devices.
+
 ```csharp
 using var effect = gamepad.CreateForceFeedbackEffect(
     motorIndex: 0,
@@ -156,7 +161,8 @@ if (effect != null)
 using (var manager = new GameInputManager())
 {
     var devices = manager.GetDevices();
-    // use devices; manager and native refs released on exit
+    // use devices
+    foreach (var device in devices) device.Dispose();
 }
 // Do NOT call Dispose or UnregisterCallback from inside a callback
 ```

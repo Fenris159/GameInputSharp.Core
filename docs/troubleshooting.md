@@ -15,14 +15,21 @@ Common issues when using GameInputSharp.Core and how to fix them. Use this page 
   3. Open **Xbox Accessories** app to confirm the device is visible to Windows; GameInput may still not list it depending on driver stack.
   4. See [Compatibility — Controllers and connection](COMPATIBILITY.md#controllers-and-connection).
 
-### Init failed (DLL not loaded or GameInputCreate failed)
+### Only one device, or fewer devices than expected
+
+- **Before version 2.0.0,** `GetDevices()` stopped after the first device ([#2](https://github.com/Fenris159/GameInputSharp.Core/issues/2)). Update the package.
+- **Slow devices:** a device can still appear after the first call, for example a wireless controller that is waking up. Subscribe to `DeviceCallback` and call `GetDevices()` again when it reports a change.
+- **Old runtime:** GameInput 4.1 fixes a bug that missed devices when many connect at once. Install the newest runtime.
+
+### Init failed (DLL not loaded or initialization failed)
 
 - **Cause:** GameInput.dll / GameInputRedist.dll could not be loaded or the GameInput COM API failed to initialize.
 - **What to do:**
-  1. **Install or repair the GameInput runtime:** e.g. `winget install Microsoft.GameInput`, or install the runtime per [Microsoft’s redistribution rules](https://learn.microsoft.com/en-us/gaming/gdk/).
+  1. **Install or repair the GameInput runtime:** e.g. `winget install Microsoft.GameInput`, or install `GameInputRedist.msi` from the Microsoft.GameInput package per [Microsoft’s redistribution rules](https://learn.microsoft.com/en-us/gaming/gdk/).
   2. **Visual C++ Redistributable:** If the DLL exists but load fails with Win32 error **126** (“The specified module could not be found”), a **dependency** of the DLL is usually missing — typically the [Visual C++ Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Install it and try again.
   3. **Architecture:** Run a **64-bit** process if you’re using a 64-bit GameInput DLL (error **193** = wrong architecture).
-  4. Use **diagnostics** (see below) to see which path was tried and what error was returned.
+  4. **Runtime too old:** the wrapper needs GameInput 3.0 or later. `GetLoadDiagnostics()` then returns `0x80004002` or `-1`. Install the current redistributable.
+  5. Use **diagnostics** (see below) to see which path was tried and what error was returned.
 
 ---
 
@@ -71,7 +78,7 @@ Interpretation:
 
 ## DLL load order and security
 
-By default the wrapper tries: (1) System32, (2) application directory, (3) default search path. To **load only from System32** (e.g. to reduce DLL hijacking risk):
+By default the wrapper looks in System32, in the folder registered by Microsoft’s redistributable installer, and next to the application, and uses the newest version it finds. To **load only from System32** (e.g. to reduce DLL hijacking risk):
 
 ```csharp
 using var manager = new GameInputManager(logger, loadOnlyFromSystem32: true);
@@ -91,15 +98,15 @@ If you call `UnregisterCallback(token)` or `manager.Dispose()` from inside a `De
 
 ## Rumble or force feedback does nothing
 
-- Confirm the device supports haptics: e.g. `gamepad.GetHapticInfo()` and check motor count.
-- Some devices expose multiple motors; use `SetVibration(left, right)` or advanced APIs for per-motor effects.
+- **Rumble** (`Haptics.SetVibration`) needs rumble motors: check `gamepad.GetDeviceInfo().SupportedRumbleMotors`.
+- **Force feedback** (`AdvancedHaptics`, `CreateForceFeedbackEffect`, `PlayForceFeedbackConstant`) needs force feedback motors, which Xbox-style gamepads usually do not have: check `gamepad.GetDeviceInfo().ForceFeedbackMotorCount`.
 - Ensure the device is still connected; dispose and re-acquire after reconnect if needed.
 
 ---
 
 ## Unity / MonoGame / other engines
 
-- **Unity:** See `samples/GameInputSharp.Samples.Unity/README.md` and [Compatibility — Unity](COMPATIBILITY.md#unity).
+- **Unity:** current releases cannot load this library. See [Compatibility — Unity](COMPATIBILITY.md#unity).
 - **MonoGame:** Use the Windows project, create `GameInputManager` in `Initialize()`, poll in `Update()`. Sample: `samples/GameInputSharp.Samples.MonoGame`.
 - **Godot / Stride / WPF:** See [Compatibility](COMPATIBILITY.md). Same APIs; reference the DLL and ensure the GameInput runtime is present on the target machine.
 
@@ -108,7 +115,7 @@ If you call `UnregisterCallback(token)` or `manager.Dispose()` from inside a `De
 ## FAQ
 
 **Q: Do I need to ship GameInput.dll with my app?**  
-A: The runtime (GameInput.dll / GameInputRedist.dll) must be available on the user’s machine — either inbox on Windows or installed via Microsoft’s redistribution. The wrapper does not bundle it. See [Distribution](DISTRIBUTION.md).
+A: Ship the redistributable (`GameInputRedist.msi`) with your installer. The GameInput.dll that ships with Windows can be too old, and the wrapper does not bundle a runtime. See [Distribution](DISTRIBUTION.md).
 
 **Q: Can I use this on Linux or macOS?**  
 A: The library builds on other targets but only enumerates devices on **Windows**; on non-Windows, `GetDevices()` returns an empty list.

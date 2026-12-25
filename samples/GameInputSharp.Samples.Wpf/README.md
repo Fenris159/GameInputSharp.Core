@@ -1,10 +1,10 @@
 # GameInputSharp.Samples.Wpf
 
-Minimal WPF sample that lists GameInput devices and refreshes on demand. Shows using GameInputSharp.Core from the UI thread.
+Minimal WPF sample that lists GameInput devices and refreshes on demand. Shows how to use GameInputSharp.Core without blocking the UI thread.
 
 ## Requirements
 
-- .NET 8, Windows
+- .NET 10, Windows
 - GameInput runtime (GameInput.dll / GameInputRedist.dll) on the machine
 
 ## Run
@@ -17,34 +17,35 @@ dotnet run --project samples/GameInputSharp.Samples.Wpf/GameInputSharp.Samples.W
 
 ## What it does
 
-- **On load:** Creates a `GameInputManager` and calls `GetDevices()` to populate a list.
-- **Refresh button:** Re-enumerates devices and updates the list.
-- **On close:** Disposes the manager.
-
-## Key code
+- **On load and on Refresh:** Reads the device list on a background thread, because the first `GetDevices()` call takes about one second, and shows it in a list.
+- **On close:** Disposes the manager, after a running refresh has finished.
 
 ```csharp
-private void OnLoaded(object sender, RoutedEventArgs e)
+private async void RefreshDevices()
 {
-    _manager = new GameInputManager();
-    RefreshDevices();
+    if (_refreshing || _closed) return;  // the manager is not thread-safe: one refresh at a time
+    _refreshing = true;
+    try
+    {
+        DeviceList.ItemsSource = await Task.Run(DescribeDevices);
+    }
+    finally
+    {
+        _refreshing = false;
+        if (_closed) _manager.Dispose();
+    }
 }
 
-private void RefreshDevices()
+private List<string> DescribeDevices()
 {
-    var devices = _manager.GetDevices();
-    foreach (var d in devices)
+    var lines = new List<string>();
+    foreach (var device in _manager.GetDevices())
     {
-        string type = d switch
-        {
-            GamepadDevice => "Gamepad",
-            KeyboardDevice => "Keyboard",
-            MouseDevice => "Mouse",
-            _ => "Device"
-        };
-        DeviceList.Items.Add($"{type}: {d.DisplayName} — {d.DeviceId}");
+        using (device)
+            lines.Add($"{device.GetType().Name}: {device.DisplayName} — {device.DeviceId}");
     }
+    return lines;
 }
 ```
 
-For background-thread polling or callbacks, marshal results to the UI thread (e.g. `Dispatcher.Invoke`). See the [Full usage guide](../../docs/USAGE.md) and [Compatibility](../../docs/COMPATIBILITY.md).
+See the [Full usage guide](../../docs/USAGE.md) and [Compatibility](../../docs/COMPATIBILITY.md).

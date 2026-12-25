@@ -4,10 +4,10 @@
 [![NuGet](https://img.shields.io/nuget/v/GameInputSharp.Core.svg)](https://www.nuget.org/packages/GameInputSharp.Core/)
 [![NuGet Downloads](https://img.shields.io/nuget/dt/GameInputSharp.Core.svg)](https://www.nuget.org/packages/GameInputSharp.Core/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![.NET](https://img.shields.io/badge/.NET-8%20%7C%209-512BD4.svg)](src/GameInputSharp.Core/GameInputSharp.Core.csproj)
+[![.NET](https://img.shields.io/badge/.NET-8%20%7C%209%20%7C%2010-512BD4.svg)](src/GameInputSharp.Core/GameInputSharp.Core.csproj)
 [![Windows](https://img.shields.io/badge/platform-Windows-0078D4.svg)](docs/COMPATIBILITY.md)
 
-Universal, idiomatic C# wrapper for **Microsoft.GameInput**. Targets .NET 8+ with optional shims for Unity, MonoGame, Godot C#, Stride, and WPF/WinUI. This package covers game and desktop input, haptics, and device callbacks.
+Universal, idiomatic C# wrapper for **Microsoft.GameInput**. Targets .NET 8, 9 and 10, for use in plain .NET, WPF/WinUI, MonoGame, Godot C# and Stride applications on Windows. This package covers game and desktop input, haptics, and device callbacks.
 
 **Repository layout:** This repo contains the **GameInputSharp.Core** project only. Open **GameInputSharp.Core.sln** to build the library, samples, and tests. The package is published on NuGet.org as [GameInputSharp.Core](https://www.nuget.org/packages/GameInputSharp.Core/).
 
@@ -51,6 +51,7 @@ foreach (var device in devices)
     Console.WriteLine($"{device.DisplayName} — {device.DeviceId}");
     if (device is GamepadDevice gamepad)
         gamepad.Haptics.SetVibration(0.5f, 0.5f); // simple rumble
+    device.Dispose(); // you own the devices
 }
 ```
 
@@ -59,8 +60,9 @@ foreach (var device in devices)
 ## Setup
 
 1. Add the [**GameInputSharp.Core** NuGet package](https://www.nuget.org/packages/GameInputSharp.Core/) to your project. The official **Microsoft.GameInput** package is required by the wrapper and is restored by NuGet.
-2. **NuGet vs runtime:** The Microsoft.GameInput NuGet supplies C++ headers and a link library for native builds; it does **not** ship the runtime DLL (GameInput.dll / GameInputRedist.dll). The wrapper loads the native DLL at runtime from: (1) the application directory, then (2) `%SystemRoot%\System32`. The runtime must be installed on the machine (e.g. inbox on newer Windows, or `winget install Microsoft.GameInput`, or the GameInput redist). If the DLL is present but load fails, install [Visual C++ Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). If no compatible runtime loads, `GetDevices()` returns an empty list without throwing.
-3. Target **.NET 8+** (or use the provided Unity/MonoGame shims where applicable). The library is intended for **Windows**; other targets build but return no devices.
+2. **Runtime:** The wrapper needs the GameInput runtime 3.0 or later on the target machine. Install the redistributable with your application (`GameInputRedist.msi` from the Microsoft.GameInput package, or `winget install Microsoft.GameInput`). The GameInput.dll that ships with Windows can be too old. The wrapper uses the newest runtime it finds; see [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md). If the DLL is present but load fails, install [Visual C++ Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). If no compatible runtime loads, `GetDevices()` returns an empty list without throwing.
+3. Target **.NET 8 or later**. **Version 2.0 is the last one that supports .NET 8 and .NET 9.** Microsoft ended support for both in November 2026; later versions of this library need .NET 10 or newer. The library is intended for **Windows**; on other systems it loads but returns no devices.
+4. The first `GetDevices()` call takes about one second, because GameInput needs that long to discover the devices. Call it once while loading, not every frame.
 
 ---
 
@@ -68,7 +70,7 @@ foreach (var device in devices)
 
 - **GameInputSharp.Core** — Low-level interop (COM/P-Invoke, device enumeration, rumble).
 - **GameInputSharp.Abstractions** — `GameInputManager`, `IInputDevice`, `IHapticEffect`.
-- **GameInputSharp.Devices** — Device factory, gamepad, keyboard, mouse, motion.
+- **GameInputSharp.Devices** — Gamepads and other controllers, keyboards, mice.
 - **GameInputSharp.Haptics** — Basic rumble and advanced waveforms (up to 8 locations per device).
 
 ---
@@ -76,7 +78,7 @@ foreach (var device in devices)
 ## Polling vs callbacks
 
 - **Polling:** Call `GetCurrentGamepadState(gamepad)`, `GetCurrentMouseState(mouse)`, or `GetCurrentKeyboardState(keyboard, maxKeys)` each frame. Use when you need continuous state (buttons, axes, keys).
-- **Callbacks:** Subscribe to `GameInputManager.DeviceCallback` and call `DispatchCallbacks(quotaMicroseconds)` from your game loop to receive device connect/disconnect events without re-enumerating.
+- **Callbacks:** Subscribe to `GameInputManager.DeviceCallback` and call `DispatchCallbacks(quotaMicroseconds)` from your game loop to learn when a device connects or disconnects, then call `GetDevices()` again.
 
 ---
 
@@ -84,13 +86,14 @@ foreach (var device in devices)
 
 - **GameInputSharp.Samples.Console** — Device enumeration and basic gamepad rumble; run on Windows with GameInput runtime for full behavior.
 - **GameInputSharp.Samples.MonoGame** — MonoGame game loop integration (Update/Draw with GameInputManager).
-- **samples/GameInputSharp.Samples.Unity/README.md** — Unity integration notes and optional Input System override.
+- **GameInputSharp.Samples.Wpf** — Lists devices in a WPF window without blocking the UI.
+- **samples/** also has notes for Godot, Stride and Unity.
 
 ---
 
 ## Compatibility (engines and desktop)
 
-See **[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)** for Unity, MonoGame, Godot C#, Stride, and WPF/WinUI setup and shims.
+See **[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)** for MonoGame, Godot C#, Stride and WPF/WinUI, and for what Unity needs.
 
 ---
 

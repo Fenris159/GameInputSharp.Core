@@ -34,7 +34,7 @@ Used in **mapping results** (`AxisMappingInfo.ControllerElementKind`, `ButtonMap
 | Constant                                        | Value        | Description           |
 | ----------------------------------------------- | ------------ | --------------------- |
 | GameInputGamepadButtons.None                    | 0            | No button             |
-| GameInputGamepadButtons.Menu                    | 0x00000001   | Menu (Xbox guide)     |
+| GameInputGamepadButtons.Menu                    | 0x00000001   | Menu / Start           |
 | GameInputGamepadButtons.View                    | 0x00000002   | View / Back           |
 | GameInputGamepadButtons.A                       | 0x00000004   | A                     |
 | GameInputGamepadButtons.B                       | 0x00000008   | B                     |
@@ -81,6 +81,7 @@ Used in **mapping results** (`AxisMappingInfo.ControllerElementKind`, `ButtonMap
 | GameInputFlightStickButtons.FireSecondary  | 0x00000008   | Secondary fire        |
 | GameInputFlightStickButtons.HatSwitchUp/Down/Left/Right | 0x00000010 … | Hat switch            |
 | GameInputFlightStickButtons.A, B, X, Y      | 0x00000100 … | Gamepad-style (if mapped) |
+| GameInputFlightStickButtons.LeftShoulder, RightShoulder | 0x00001000, 0x00002000 | Shoulder buttons (if mapped) |
 
 ---
 
@@ -108,7 +109,8 @@ Used in **mapping results** (`AxisMappingInfo.ControllerElementKind`, `ButtonMap
 | GameInputRacingWheelButtons.PreviousGear               | 0x00000004   | Previous gear         |
 | GameInputRacingWheelButtons.NextGear                  | 0x00000008   | Next gear             |
 | GameInputRacingWheelButtons.DpadUp/Down/Left/Right     | 0x00000010 … | D-pad                 |
-| GameInputRacingWheelButtons.A, B, X, Y, shoulders, thumbsticks | 0x00000100 … | Gamepad-style (if mapped) |
+| GameInputRacingWheelButtons.A, B, X, Y                 | 0x00000100 … | Gamepad-style (if mapped) |
+| GameInputRacingWheelButtons.LeftThumbstick, RightThumbstick | 0x00001000, 0x00002000 | Thumbstick buttons (if mapped) |
 
 ---
 

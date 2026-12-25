@@ -12,6 +12,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [2.0.0] - 2026-12-25
+
+### Fixed
+
+- `GetDevices()` returned only one device when several were connected ([#2](https://github.com/Fenris159/GameInputSharp.Core/issues/2)). It stopped after the first device that GameInput reported. The first call now waits for device discovery (about one second) and returns every device; later calls return immediately and follow connects and disconnects.
+- `DeviceCallback` was never raised for connected devices.
+- `CreateInputMapper` could not be used: its methods called the wrong native functions.
+- `GetControllerButtonState`, `GetExtraAxisIndexes` and `GetExtraButtonIndexes` read one-byte native values as four-byte values.
+- Force feedback effects lasted ten times too long, and `PlayForceFeedbackConstant` released its effect while it was playing.
+- `GameInputFocusPolicy.Background` had the wrong value and did nothing. `GameInputRacingWheelButtons.LeftThumbstick` and `RightThumbstick` had wrong values.
+- Native reference leaks in enumeration, polling and device lookup.
+- An old GameInput.dll in System32 no longer hides a newer redistributable. The wrapper now looks in the same places as Microsoft's own loader and uses the newest version.
+- `DisplayName` and `PnpPath` are read again (they were always empty).
+- `IsConnected` reports the current state of the device instead of whether the wrapper was disposed.
+- An exception in a `ReadingCallback` handler no longer leaks the reading or stops the remaining events.
+
+### Added
+
+- `GetCurrentReading`, `GetNextReading`, `GetPreviousReading` and `GetReadingInputKind` on `GameInputManager`, for polling generic controllers and for reading every change since the last frame.
+- Trigger rumble: `Haptics.SetVibration(left, right, leftTrigger, rightTrigger)`.
+- `DispatcherWaitHandle.WaitHandle`, which can actually be waited on.
+- `MouseState.Positions`, `GameInputMouseButtons`, `GameInputMousePositions`, `GameInputSystemButtons`, `GameInputDeviceStatus.HapticInfoReady`, the remaining focus policies, and the flight stick shoulder buttons.
+- `InputDevice`, the common base class of `GamepadDevice`, `KeyboardDevice` and `MouseDevice`.
+
+### Changed
+
+- `net10.0` is a new target. `net8.0` and `net9.0` stay for projects that have not moved yet, but **2.0 is the last version that supports them**. Microsoft ended support for both in November 2026; later versions need .NET 10 or newer. The separate `net8.0-windows` target is gone: Windows projects use `net8.0`, which contains the same code.
+
+### Changed (breaking)
+
+- `SystemButtonPressed` and `KeyboardLayoutChanged` pass `SystemButtonEventArgs` and `KeyboardLayoutEventArgs`. `SystemButtonPressed` is raised on press only, and a filter of 0 means Guide and Share.
+- `ForceFeedbackEnvelope` durations are microseconds, as in the native API. Divide values that you passed as 100-nanosecond units by 10.
+- The caller owns the pointer returned by `GetRawReportFromReading`. Wrap it in `new RawDeviceReport(pointer)` or call `Marshal.Release`.
+- Low-level members of `GameInputSharp.Core` (the interop namespace) changed.
+- Recompile your application instead of only replacing the DLL: some constants have new values, and the compiler copies constants into your code.
+
+---
+
 ## [1.0.1] - 2026-06-14
 
 ### Fixed
@@ -44,7 +82,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Security and safety hardening
 
-The following improvements were implemented so that the wrapper’s security posture matches [docs/SECURITY.md](docs/SECURITY.md). That document is reframed as **what is implemented** (current mitigations); this changelog records the changes that made it possible.
+The following improvements were implemented so that the wrapper’s security posture matches [SECURITY.md](SECURITY.md). That document is reframed as **what is implemented** (current mitigations); this changelog records the changes that made it possible.
 
 #### Buffer and size caps (DoS / memory exhaustion)
 
