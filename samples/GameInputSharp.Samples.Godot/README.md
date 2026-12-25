@@ -1,23 +1,19 @@
 # GameInputSharp.Samples.Godot
 
-Example of using GameInputSharp.Core from a **Godot 4.x C#** project on Windows.
+Example of using GameInputSharp.Core from a **Godot 4.x C#** project on Windows. The script has not been run in Godot.
 
 ## Requirements
 
-- Godot 4.2+ with .NET 8
-- Windows (GameInput is Windows-only)
-- GameInputSharp.Core (DLL or project reference) and Microsoft.GameInput
-- GameInput runtime on the build machine
+- Godot 4 with C# support, project on .NET 8 or later
+- Windows with the GameInput runtime
 
 ## Setup
 
-1. Build GameInputSharp.Core and copy `GameInputSharp.Core.dll` (and its dependencies, including from Microsoft.GameInput) into your Godot project (e.g. under a `Plugins` or `Libs` folder that Godot includes in the C# build).
-2. Add a reference to the Core assembly in your Godot C# project (`.csproj` or Godot project settings).
-3. Ensure the GameInput native runtime is present where the game runs.
+1. Run `dotnet add package GameInputSharp.Core`.
+2. Install the GameInput runtime where the game runs (`winget install Microsoft.GameInput`).
+3. Attach the script to a node.
 
 ## Example script
-
-Attach this to a node to enumerate devices and optionally rumble a gamepad. Call from `_Process` or `_Input` as needed.
 
 ```csharp
 using Godot;
@@ -27,29 +23,56 @@ using GameInputSharp.Devices;
 public partial class GameInputExample : Node
 {
     private GameInputManager _manager;
+    private GamepadDevice _gamepad;
+    private bool _devicesChanged = true;
 
     public override void _Ready()
     {
         _manager = new GameInputManager();
+        _manager.DeviceCallback += (_, _) => _devicesChanged = true;
     }
 
     public override void _Process(double delta)
     {
+        _manager.DispatchCallbacks();
+        if (_devicesChanged)
+        {
+            _devicesChanged = false;
+            FindGamepad();  // the first call takes about a second
+        }
+
+        if (_gamepad != null && _manager.GetCurrentGamepadState(_gamepad) is { } state)
+        {
+            bool a = (state.Buttons & (uint)GameInputGamepadButtons.A) != 0;
+            float rumble = a ? 0.5f : 0f;
+            _gamepad.Haptics.SetVibration(rumble, rumble);
+        }
+    }
+
+    private void FindGamepad()
+    {
+        _gamepad?.Dispose();
+        _gamepad = null;
         foreach (var device in _manager.GetDevices())
         {
-            if (device is GamepadDevice gamepad)
-                gamepad.Haptics.SetVibration(0.3f, 0.3f); // example
+            if (_gamepad == null && device is GamepadDevice gamepad)
+                _gamepad = gamepad;
+            else
+                device.Dispose();
         }
     }
 
     public override void _ExitTree()
     {
+        _gamepad?.Dispose();
         _manager?.Dispose();
     }
 }
 ```
 
-For polling current state use `_manager.GetCurrentGamepadState(gamepad)` and similar; see the [Full usage guide](../../docs/USAGE.md).
+The script looks for devices again only when `DeviceCallback` reports a change, polls the gamepad every frame, and rumbles while A is held.
+
+For mouse, keyboard and other controllers see the [Full usage guide](../../docs/USAGE.md).
 
 ## Platform
 

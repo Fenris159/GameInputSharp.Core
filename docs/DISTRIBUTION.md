@@ -4,23 +4,34 @@ This document explains how **GameInputSharp.Core** relates to the official **Mic
 
 ---
 
-## NuGet fetches the package, but the package has no runtime DLL
+## The package is for building; the runtime must be on the machine
 
 When you run **`dotnet restore`** or build the solution, NuGet **does** fetch **Microsoft.GameInput** from nuget.org. The package is stored in your **NuGet cache** (e.g. `%USERPROFILE%\.nuget\packages\microsoft.gameinput\3.4.218\`), not copied into your workspace. So you won’t see “official GameInput files” inside your Cursor project folder — that’s normal. The dependency is satisfied for build; the package is on disk in the cache.
 
-The important part: the **Microsoft.GameInput NuGet package does not contain GameInput.dll or GameInputRedist.dll**. It contains only:
+The package contains C++ headers, a link library, the loader source, and Microsoft’s redistributable installer (`redist/GameInputRedist.msi`). Since 4.1 it also contains the runtime itself (`native/bin/<architecture>/GameInputRedist.dll`). **None of this is copied to your build output,** so restoring the package does not give your application a runtime.
 
-- C++ headers (`GameInput.h`, etc.)
-- A C++ link library (`GameInput.lib`) and source for C++ projects
+There are two ways to provide it:
 
-So even when the package is restored, **there is no runtime DLL for the wrapper to load from the package**. The wrapper is written to load the native DLL from:
+- **Installer (recommended):** run `GameInputRedist.msi` from your application’s installer, or `winget install Microsoft.GameInput` on a development machine. Microsoft’s package README says that the redistributable “can and should always be packaged with your title”.
+- **Next to your application:** copy `GameInputRedist.dll` for your architecture from the 4.1 package into your application’s folder.
 
-1. The application directory (next to your exe)
-2. **System32** (where the Windows / GameInput redist installs it)
+### Where the wrapper looks for the runtime
 
-If the DLL in System32 exists but **load fails** (e.g. Win32 error 126), that almost always means a **dependency of the DLL** is missing — typically the **Visual C++ Redistributable (x64)**. Installing it (e.g. [latest VC++ Redist](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)) fixes the load; the NuGet package does not need to “provide” the DLL because it never did.
+The wrapper collects the DLLs from these places and tries them in order of their file version, newest first. If two have the same version, the one further down the list wins.
 
-**Summary:** The wrapper has “something to wrap” because it loads the **runtime DLL from the machine** (System32 or app directory), not from the NuGet package. Not seeing GameInput files in your workspace is expected; the package is in the cache and doesn’t contain a loadable DLL. Your load failure is from the System32 DLL’s missing dependency (VC++ Redist), not from a missing NuGet or missing files in the project.
+1. **System32:** `GameInput.dll` (part of Windows) and `GameInputRedist.dll`
+2. `GameInputRedist.dll` in the folder that the redistributable’s installer registered under `HKLM\SOFTWARE\Microsoft\GameInput`
+3. `GameInput.dll` and `GameInputRedist.dll` in the application directory (next to your exe)
+
+If none of them works, it asks Windows for `GameInput.dll` on the default search path. With `loadOnlyFromSystem32: true`, only the first place counts.
+
+This is based on the loader in Microsoft.GameInput 4.1. That one accepts only `GameInputRedist.dll` in the application directory, and it does not try the next DLL if the newest one fails.
+
+The runtime must be version 3.0 or later. A newer runtime works with this wrapper, because GameInput keeps supporting older API versions.
+
+If the DLL exists but **load fails** (e.g. Win32 error 126), that almost always means a **dependency of the DLL** is missing — typically the **Visual C++ Redistributable (x64)**. Installing it (e.g. [latest VC++ Redist](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)) fixes the load.
+
+**Summary:** The wrapper loads the runtime from the machine, not from the NuGet package. Not seeing GameInput files in your workspace is expected.
 
 ---
 

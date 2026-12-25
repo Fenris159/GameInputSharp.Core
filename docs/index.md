@@ -31,6 +31,7 @@ foreach (var device in devices)
     Console.WriteLine($"{device.DisplayName} — {device.DeviceId}");
     if (device is GamepadDevice gamepad)
         gamepad.Haptics.SetVibration(0.5f, 0.5f); // rumble
+    device.Dispose(); // you own the devices
 }
 ```
 
@@ -46,7 +47,7 @@ See [Quick start](quickstart.md) for a minimal runnable setup. See [Full usage g
 | Install, poll devices, use haptics, callbacks | [Full usage guide](USAGE.md) |
 | Look up input kinds, focus policy, device status | [API constants & flags](API_REFERENCE.md) |
 | Map axes/buttons (gamepad, flight stick, racing wheel, arcade) | [Axis & button mapping](MAPPING_REFERENCE.md) |
-| Use with Unity, MonoGame, Godot, Stride, WPF | [Compatibility](COMPATIBILITY.md) |
+| Use with MonoGame, Godot, Stride, WPF, Unity | [Compatibility](COMPATIBILITY.md) |
 | Understand Microsoft.GameInput vs this package | [Distribution](DISTRIBUTION.md) |
 | Understand security (DLL load, buffers, callbacks) | [Security & safety](SECURITY.md) |
 | Fix “no devices”, DLL errors, init failures | [Troubleshooting](troubleshooting.md) |
@@ -70,7 +71,8 @@ See [Quick start](quickstart.md) for a minimal runnable setup. See [Full usage g
 
 - **GameInputSharp.Samples.Console** — Enumeration, gamepad state, rumble, and init diagnostics.
 - **GameInputSharp.Samples.MonoGame** — Game loop integration (Update/Draw with `GameInputManager`).
-- **samples/GameInputSharp.Samples.Unity** — Unity integration notes and optional Input System override.
+- **GameInputSharp.Samples.Wpf** — Lists devices in a WPF window without blocking the UI.
+- **samples/** also has notes for Godot, Stride and Unity.
 
 ---
 

@@ -1,68 +1,50 @@
 # GameInputSharp.Core — test results
 
-This document describes the automated tests for the wrapper, how to run them, and the latest simulated run results.
+This document describes the automated tests for the wrapper and how to run them.
 
 ---
 
 ## How to run
 
-From the repository root:
+From the repository root, with the .NET 10 SDK. The tests run on .NET 8, 9 and 10; add `-f net10.0` if you do not have the older runtimes:
 
 ```bash
+# No GameInput runtime, hardware or Windows needed
+dotnet test tests/GameInputSharp.Tests/GameInputSharp.Tests.csproj --filter Category=CI
+
+# Everything; the Hardware tests use the installed runtime and connected devices
 dotnet test tests/GameInputSharp.Tests/GameInputSharp.Tests.csproj
 ```
 
-With verbose output:
-
-```bash
-dotnet test tests/GameInputSharp.Tests/GameInputSharp.Tests.csproj --verbosity normal
-```
-
-**Requirements:** .NET 8 SDK; Windows (target is `net8.0-windows`). The GameInput runtime (gameinput.dll / GameInputRedist) is **not** required for most tests. When the runtime is missing, `GetDevices()` returns an empty list and tests that depend on it still pass.
+On Linux or macOS, add `-p:EnableWindowsTargeting=true`.
 
 ---
 
 ## What is tested
 
-| Area | Tests | Hardware / runtime |
-|------|--------|---------------------|
-| **Manager lifecycle** | Dispose idempotent; GetDevices/GetCurrentTimestamp/GetReadingTimestamp/FindDeviceFromId/FindDeviceFromPlatformString/RegisterReadingCallback throw after dispose | None |
-| **GetDevices** | Returns non-null list; multiple calls OK; empty list when runtime missing | Runtime optional (empty list if missing) |
-| **TryGetDeviceByDeviceId** | Null/empty → false; non-existent ID → false; after dispose throws; when devices exist, matching ID returns device | One test asserts when devices exist (skips if none) |
-| **PlayForceFeedbackConstant** | When a gamepad is connected, call PlayForceFeedbackConstant(0, 1000, 0.5f) does not throw | Skips if no devices (same as other gamepad tests) |
-| **Null/guard behavior** | GetCurrentGamepadState(null), GetCurrentMouseState(null), FindDeviceFromId(null/short), FindDeviceFromPlatformString(null/empty), RegisterReadingCallback(null) → null or false | None |
-| **GetReadingTimestamp** | Null reading → 0; after dispose throws | None |
-| **Constructor** | With null logger and with NullLogger.Instance does not throw | None |
-| **Constants / contract** | `GameInputGamepadButtons` and `GameInputGamepadAxes` expected bit values; `GamepadState.Buttons` testable with enum; `IInputDevice` DisplayName/DeviceId non-null for enumerated devices | Runtime optional (contract test runs over empty list if no devices) |
-| **Haptics** | `HapticLocation` enum values | None |
+| Tests | Contents |
+|-------|----------|
+| **FakeRuntimeTests** (CI) | The whole wrapper against `FakeGameInput`, an in-memory GameInput with real COM vtables and reference counts: enumeration (including issue #2), connect and disconnect, polling, callbacks, reading history, mapper, haptics, wait handle, several managers, leaks, behavior after dispose |
+| **NativeLayoutTests** (CI) | Size and field offsets of every native struct against values that a C++ compiler computed from Microsoft’s 3.4 header |
+| **VtableTests** (CI) | Every native method that the wrapper can call goes to the slot that Microsoft’s 3.4 header gives it |
+| **GameInputManagerTests**, **DeviceWrapperTests** | Argument checks, behavior after dispose, constants; tests in the `Hardware` category use the real runtime |
 
-No tests require a physical gamepad, keyboard, or mouse to be connected. Tests that validate behavior when devices are present (e.g. `TryGetDeviceByDeviceId_WhenDeviceExists_ReturnsTrueAndDevice`) simply skip their assertion when `GetDevices()` returns an empty list.
+Tests in the `Hardware` category pass without checking anything when no device is found.
 
 ---
 
-## Latest run results
+## Latest run
 
-**Run date:** 2026-02-17 (Windows).
+2026-12-25:
 
-| Result | Count |
-|--------|--------|
-| **Passed** | 30 |
-| **Failed** | 0 |
-| **Total** | 30 |
-| **Time** | ~1 s |
+| Run | Result |
+|-----|--------|
+| All tests on .NET 10, Linux; no runtime, so the Hardware tests find no devices | 112 of 112 passed (102 of them CI) |
+| All tests on Windows builds of .NET 8, 9 and 10 under Wine, each with GameInput 3.4 and 4.1; keyboard, mouse, virtual gamepad and an Xbox Elite Series 2 (Bluetooth) present | 112 of 112 passed in all six runs |
 
-### Test list (all passed)
+GitHub Actions runs the CI tests on Windows Server with .NET 8, 9 and 10 for every pull request.
 
-- **GameInputManagerTests:** GetDevices_ReturnsList_DoesNotThrow, GetDevices_AfterDispose_Throws, GetDevices_CalledMultipleTimes_DoesNotThrow, Dispose_IsIdempotent_DoesNotThrow, GetCurrentTimestamp_AfterDispose_Throws, GetCurrentTimestamp_WhenNotDisposed_ReturnsValue, TryGetDeviceByDeviceId_NullOrEmpty_ReturnsFalseAndNullDevice, TryGetDeviceByDeviceId_AfterDispose_Throws, TryGetDeviceByDeviceId_NonExistentId_ReturnsFalse, TryGetDeviceByDeviceId_WhenDeviceExists_ReturnsTrueAndDevice, **Gamepad_WhenConnected_GetCurrentGamepadState_ReturnsNonNull**, **Gamepad_WhenConnected_PlayForceFeedbackConstant_ReturnsBool**, GetCurrentGamepadState_NullGamepad_ReturnsNull, GetCurrentGamepadState_AfterDispose_Throws, GetCurrentMouseState_NullMouse_ReturnsNull, GetReadingTimestamp_NullReading_ReturnsZero, GetReadingTimestamp_AfterDispose_Throws, FindDeviceFromId_NullOrShortArray_ReturnsNull, FindDeviceFromId_AfterDispose_Throws, FindDeviceFromPlatformString_NullOrEmpty_ReturnsNull, FindDeviceFromPlatformString_AfterDispose_Throws, RegisterReadingCallback_NullDevice_ReturnsFalse, RegisterReadingCallback_AfterDispose_Throws, Constructor_WithNullLogger_DoesNotThrow, Constructor_WithLogger_DoesNotThrow
-- **DeviceWrapperTests:** HapticLocation_Enum_HasExpectedValues, IInputDevice_Contract_DisplayNameAndDeviceId_AreStrings, GameInputGamepadButtons_HasExpectedBitValues, GamepadState_Buttons_CanBeTestedWithGameInputGamepadButtons, GameInputGamepadAxes_HasExpectedValues
-
----
-
-## Notes
-
-- **No mocking of native APIs:** Tests call the real wrapper; when the GameInput runtime is absent, init fails gracefully and APIs return empty list / null / false as documented.
-- **CI:** Run `dotnet test` on Windows (e.g. GitHub Actions `windows-latest`) to validate the wrapper without requiring attached input devices.
-- For manual testing with a gamepad (polling, callbacks, rumble), use the samples in `samples/` (e.g. GameInputSharp.Samples.Console).
+Not run yet: Windows with physical devices.
 
 ---
 
@@ -81,6 +63,9 @@ With a gamepad connected and the GameInput runtime available:
 
    ```
    GameInputSharp.Samples.Console — device enumeration and gamepad test.
+   GameInput init: OK
+   Raw devices from GameInput API: 1
+
    Devices found: 1
      - <Your Gamepad Name> (Id: ...)
        [Gamepad] Buttons: 0x...  L/R Trigger: 0.00 / 0.00

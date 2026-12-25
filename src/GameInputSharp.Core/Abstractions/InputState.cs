@@ -33,26 +33,52 @@ public struct GamepadState
 /// <remarks>Obtain via <see cref="GameInputManager.GetCurrentMouseState"/>.</remarks>
 public struct MouseState
 {
-    /// <summary>Button flags.</summary>
+    /// <summary>Button flags. Test with <see cref="GameInputMouseButtons"/> (e.g. <c>(Buttons &amp; (uint)GameInputMouseButtons.Left) != 0</c>).</summary>
     public uint Buttons;
 
-    /// <summary>Relative position X.</summary>
+    /// <summary>Which positions this reading contains. Test with <see cref="GameInputMousePositions"/>.</summary>
+    public uint Positions;
+
+    /// <summary>Accumulated relative movement X. Subtract the value of the previous frame to get the movement in this frame.</summary>
     public long PositionX;
 
-    /// <summary>Relative position Y.</summary>
+    /// <summary>Accumulated relative movement Y. Subtract the value of the previous frame to get the movement in this frame.</summary>
     public long PositionY;
 
-    /// <summary>Absolute position X.</summary>
+    /// <summary>Absolute position X. Valid only if <see cref="Positions"/> contains <see cref="GameInputMousePositions.Absolute"/>.</summary>
     public long AbsolutePositionX;
 
-    /// <summary>Absolute position Y.</summary>
+    /// <summary>Absolute position Y. Valid only if <see cref="Positions"/> contains <see cref="GameInputMousePositions.Absolute"/>.</summary>
     public long AbsolutePositionY;
 
-    /// <summary>Wheel delta X.</summary>
+    /// <summary>Accumulated horizontal wheel movement.</summary>
     public long WheelX;
 
-    /// <summary>Wheel delta Y.</summary>
+    /// <summary>Accumulated vertical wheel movement.</summary>
     public long WheelY;
+}
+
+/// <summary>Mouse buttons (bitmask) in <see cref="MouseState.Buttons"/>.</summary>
+[Flags]
+public enum GameInputMouseButtons : uint
+{
+    None = 0x00000000,
+    Left = 0x00000001,
+    Right = 0x00000002,
+    Middle = 0x00000004,
+    Button4 = 0x00000008,
+    Button5 = 0x00000010,
+    WheelTiltLeft = 0x00000020,
+    WheelTiltRight = 0x00000040
+}
+
+/// <summary>Kinds of position (bitmask) in <see cref="MouseState.Positions"/>.</summary>
+[Flags]
+public enum GameInputMousePositions : uint
+{
+    None = 0x00000000,
+    Absolute = 0x00000001,
+    Relative = 0x00000002
 }
 
 /// <summary>Single key state from a keyboard reading.</summary>

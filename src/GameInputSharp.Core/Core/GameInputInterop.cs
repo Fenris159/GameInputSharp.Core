@@ -2,16 +2,19 @@
 // This is a third-party C# wrapper library. It requires the official Microsoft.GameInput NuGet package.
 // Not affiliated with, endorsed by, or supported by Microsoft Corporation. Intended for Windows PC development.
 
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using GameInputSharp.Abstractions;
 using GameInputSharp.Core.Native;
 using GameInputSharp.Haptics;
+using Microsoft.Win32;
 
 namespace GameInputSharp.Core;
 
 [SupportedOSPlatform("windows")]
-internal static partial class GameInputInterop
+internal static unsafe partial class GameInputInterop
 {
     [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
@@ -34,14 +37,12 @@ internal static partial class GameInputInterop
     }
 
     /// <summary>When DLL exists but load failed: tries LoadLibraryEx and returns the Win32 error code and message.</summary>
-    public static (int Win32Error, string Message) GetLastLoadError()
+    /// <param name="loadOnlyFromSystem32">The load policy of the caller; a diagnostic must not load a DLL that the policy excludes.</param>
+    public static (int Win32Error, string Message) GetLastLoadError(bool loadOnlyFromSystem32)
     {
         if (!OperatingSystem.IsWindows())
             return (0, string.Empty);
-        string systemDir = Environment.SystemDirectory ?? string.Empty;
-        string path1 = string.IsNullOrEmpty(systemDir) ? "GameInput.dll" : Path.Combine(systemDir, "GameInput.dll");
-        string path2 = string.IsNullOrEmpty(systemDir) ? "GameInputRedist.dll" : Path.Combine(systemDir, "GameInputRedist.dll");
-        string? pathToTry = File.Exists(path1) ? path1 : (File.Exists(path2) ? path2 : null);
+        string? pathToTry = GetCandidateDllPaths(loadOnlyFromSystem32).FirstOrDefault();
         if (string.IsNullOrEmpty(pathToTry))
             return (0, "No DLL found to try.");
         IntPtr h = LoadLibraryExW(pathToTry!, IntPtr.Zero, 0);
@@ -53,47 +54,15 @@ internal static partial class GameInputInterop
         int err = Marshal.GetLastWin32Error();
         return (err, GetWin32ErrorMessage(err));
     }
-    private const int S_OK = 0;
-    private const int E_FAIL = unchecked((int)0x80004005);
-    private const int RPC_E_CHANGED_MODE = unchecked((int)0x80010106);
 
-    // Offsets into GameInputDeviceInfo. Microsoft doc: https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/input/gameinput/structs/gameinputdeviceinfo
-    // Doc order: vendorId(2), productId(2), revisionNumber(2), usage(4), hw(8), fw(8), deviceId(32), deviceRootId(32), deviceFamily(4), supportedInput(4), supportedRumbleMotors(4), supportedSystemButtons(4), containerId(16), displayName(ptr), pnpPath(ptr)...
-    // PC runtime may use 4-byte padding after deviceFamily (displayName then at 126 not 122). We use 126 for displayName so enumeration works on PC; strings are UTF-8 per docs.
-    private const int OffsetVendorId = 0;
-    private const int OffsetUsage = 6;
-    private const int OffsetHardwareVersion = 10;
-    private const int OffsetFirmwareVersion = 18;
-    private const int OffsetDeviceId = 26;
-    private const int OffsetDeviceRootId = 58;
-    private const int OffsetDeviceFamily = 90;
-    private const int OffsetSupportedInput = 98;
-    private const int OffsetSupportedRumbleMotors = 102;
-    private const int OffsetSupportedSystemButtons = 106;
-    private const int OffsetContainerId = 110;
-    private const int OffsetDisplayName = 126;   // 110+16 on PC (padding may differ from doc)
-    private static int OffsetPnpPath => OffsetDisplayName + IntPtr.Size;
-    private static int OffsetKeyboardInfo => OffsetPnpPath + IntPtr.Size;  // after pnpPath pointer
-    private static int OffsetMouseInfo => OffsetKeyboardInfo + IntPtr.Size;
-    private static int OffsetSensorsInfo => OffsetMouseInfo + IntPtr.Size;
-    private static int OffsetControllerInfo => OffsetSensorsInfo + IntPtr.Size;
-    private static int OffsetArcadeStickInfo => OffsetControllerInfo + IntPtr.Size;
-    private static int OffsetFlightStickInfo => OffsetArcadeStickInfo + IntPtr.Size;
-    private static int OffsetGamepadInfo => OffsetFlightStickInfo + IntPtr.Size;
-    private static int OffsetRacingWheelInfo => OffsetGamepadInfo + IntPtr.Size;
-    private static int OffsetForceFeedbackMotorCount => OffsetRacingWheelInfo + IntPtr.Size;
-    private static int OffsetForceFeedbackMotorInfo => OffsetForceFeedbackMotorCount + 4;
-    private static int OffsetInputReportCount => OffsetForceFeedbackMotorInfo + IntPtr.Size;
-    private static int OffsetInputReportInfo => OffsetInputReportCount + 4;
-    private static int OffsetOutputReportCount => OffsetInputReportInfo + IntPtr.Size;
-    private static int OffsetOutputReportInfo => OffsetOutputReportCount + 4;
+    private const int S_OK = 0;
 
     // Security hardening: limits to reduce DoS from unbounded allocations or native abuse (see docs/SECURITY.md).
     private const int MaxExtraAxisOrButtonCount = 1024;
     private const int MaxDirectInputEscapeBufferSize = 65536;  // 64 KB per buffer
     private const int MaxPlatformStringLength = 2048;
 
-    /// <summary>Diagnostic: paths checked for GameInput DLL and process bitness. Use when DLL fails to load to verify 32/64-bit and path.</summary>
+    /// <summary>Diagnostic: where Windows and Microsoft's installer put the runtime, and process bitness. Does not cover the application directory.</summary>
     public static (string GameInputDllPath, string GameInputRedistPath, bool GameInputDllExists, bool GameInputRedistExists, bool Is64BitProcess) GetLoadPaths()
     {
         if (!OperatingSystem.IsWindows())
@@ -101,303 +70,189 @@ internal static partial class GameInputInterop
         string systemDir = Environment.SystemDirectory ?? string.Empty;
         string path1 = string.IsNullOrEmpty(systemDir) ? "GameInput.dll" : Path.Combine(systemDir, "GameInput.dll");
         string path2 = string.IsNullOrEmpty(systemDir) ? "GameInputRedist.dll" : Path.Combine(systemDir, "GameInputRedist.dll");
+        if (!File.Exists(path2) && GetRedistDirectory() is { Length: > 0 } redistDir)
+            path2 = Path.Combine(redistDir, "GameInputRedist.dll");
         return (path1, path2, File.Exists(path1), File.Exists(path2), Environment.Is64BitProcess);
     }
 
-    /// <summary>Diagnostic: reports whether the GameInput DLL loaded and the HRESULT from GameInputCreate. Does not retain the COM object.</summary>
-    /// <returns>DllLoaded true if the native DLL was loaded; InitHResult is 0 on success, or the HRESULT from GameInputCreate, or -1 if the DLL has no GameInputCreate export.</returns>
-    public static (bool DllLoaded, int InitHResult) GetLoadDiagnostics()
+    /// <summary>Diagnostic: reports whether a GameInput DLL loaded and the HRESULT from GameInputInitialize. Does not retain the COM object.</summary>
+    /// <returns>DllLoaded true if a native DLL was loaded; InitHResult is 0 on success, or the HRESULT from GameInputInitialize, or -1 if the DLL has no GameInputInitialize export (older than GameInput 3.0).</returns>
+    /// <param name="loadOnlyFromSystem32">The load policy of the caller.</param>
+    public static (bool DllLoaded, int InitHResult) GetLoadDiagnostics(bool loadOnlyFromSystem32)
+    {
+        using IGameInput? gameInput = TryCreateGameInput(loadOnlyFromSystem32, out bool dllLoaded, out int hr);
+        return (dllLoaded, hr);
+    }
+
+    /// <summary>Attempts to create the GameInput singleton. Returns null if no runtime was found or none supports the v3 API.</summary>
+    /// <param name="loadOnlyFromSystem32">If true, load the DLL only from System32 (no Program Files, app directory or default path). Use for maximum security; see docs/SECURITY.md.</param>
+    public static IGameInput? TryCreateGameInput(bool loadOnlyFromSystem32 = false) =>
+        TryCreateGameInput(loadOnlyFromSystem32, out _, out _);
+
+    private static IGameInput? TryCreateGameInput(bool loadOnlyFromSystem32, out bool dllLoaded, out int hresult)
+    {
+        dllLoaded = false;
+        hresult = 0;
+        s_loadFailure = default;
+        if (!OperatingSystem.IsWindows())
+            return null;
+
+        // Try every candidate, newest first: an inbox GameInput.dll that is too old for v3 must not hide a newer redistributable.
+        foreach (string path in GetCandidateDllPaths(loadOnlyFromSystem32))
+        {
+            if (TryLoadByPath(path, out IntPtr dll))
+            {
+                IGameInput? gameInput = TryInitialize(dll, out int hr);
+                if (gameInput != null || !dllLoaded)
+                    hresult = hr;
+                dllLoaded = true;
+                if (gameInput != null)
+                    return gameInput;
+            }
+        }
+
+        if (!loadOnlyFromSystem32 && NativeLibrary.TryLoad("GameInput.dll", out IntPtr defaultDll))
+        {
+            IGameInput? gameInput = TryInitialize(defaultDll, out int hr);
+            if (gameInput != null || !dllLoaded)
+                hresult = hr;
+            dllLoaded = true;
+            return gameInput;
+        }
+        return null;
+    }
+
+    /// <summary>Calls GameInputInitialize(IID_IGameInput v3). This is what GameInputCreate in the v3 header does; the DLL's own GameInputCreate export is the old v0 entry point.</summary>
+    private static IGameInput? TryInitialize(IntPtr dll, out int hresult)
+    {
+        if (!NativeLibrary.TryGetExport(dll, "GameInputInitialize", out IntPtr initialize))
+        {
+            hresult = -1;
+            return null;
+        }
+        Guid iid = GameInputNative.IID_IGameInput;
+        IntPtr ppv = IntPtr.Zero;
+        hresult = ((delegate* unmanaged[Stdcall]<Guid*, IntPtr*, int>)initialize)(&iid, &ppv);
+        return hresult == S_OK && ppv != IntPtr.Zero ? new IGameInput(ppv) : null;
+    }
+
+    /// <summary>
+    /// Finds the GameInput runtimes on this machine in the order they should be tried. Based on LoadGameInputDll in the
+    /// GameInput.cpp of Microsoft.GameInput 4.1: inbox (System32), redistributable (System32 or the folder registered by its
+    /// installer) and a GameInputRedist.dll next to the application compete on file version, and a tie goes to the later one.
+    /// In addition, this accepts a GameInput.dll next to the application, and tries the next candidate if one does not work.
+    /// </summary>
+    private static List<string> GetCandidateDllPaths(bool loadOnlyFromSystem32)
+    {
+        var paths = new List<string>();
+        string systemDir = Environment.SystemDirectory;
+        if (!string.IsNullOrEmpty(systemDir))
+        {
+            paths.Add(Path.Combine(systemDir, "GameInput.dll"));
+            paths.Add(Path.Combine(systemDir, "GameInputRedist.dll"));
+        }
+        if (!loadOnlyFromSystem32)
+        {
+            string? redistDir = GetRedistDirectory();
+            if (!string.IsNullOrEmpty(redistDir))
+                paths.Add(Path.Combine(redistDir, "GameInputRedist.dll"));
+            string appDir = AppContext.BaseDirectory;
+            if (!string.IsNullOrEmpty(appDir))
+            {
+                paths.Add(Path.Combine(appDir, "GameInput.dll"));
+                paths.Add(Path.Combine(appDir, "GameInputRedist.dll"));
+            }
+        }
+        return OrderByVersion(paths.Where(File.Exists).Select(path => (path, GetFileVersion(path))));
+    }
+
+    /// <summary>Newest version first; for equal versions the later candidate wins.</summary>
+    internal static List<string> OrderByVersion(IEnumerable<(string Path, Version Version)> candidates) =>
+        candidates.Reverse().OrderByDescending(c => c.Version).Select(c => c.Path).ToList();
+
+    private static string? GetRedistDirectory()
     {
         try
         {
-            if (!TryLoadGameInputDll(out IntPtr dllHandle))
-                return (false, 0);
-
-            IntPtr createPtr = NativeLibrary.GetExport(dllHandle, "GameInputCreate");
-            if (createPtr == IntPtr.Zero)
-                return (true, -1);
-
-            var create = Marshal.GetDelegateForFunctionPointer<GameInputCreateDelegate>(createPtr);
-            int hr = create(out IntPtr ppv);
-            if (ppv != IntPtr.Zero)
-                Marshal.Release(ppv);
-            return (true, hr);
+            using var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32);
+            using var key = hklm.OpenSubKey(@"SOFTWARE\Microsoft\GameInput");
+            return key?.GetValue(RuntimeInformation.ProcessArchitecture == Architecture.X86 ? "RedistDirX86" : "RedistDir") as string;
         }
-        catch
+        catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException)
         {
-            return (false, 0);
+            return null;
         }
     }
 
-    /// <summary>Attempts to create the GameInput singleton via GameInputCreate (official API). Returns null if DLL not found or init fails.</summary>
-    /// <param name="loadOnlyFromSystem32">If true, load the DLL only from System32 (no app directory or default path). Use for maximum security; see docs/SECURITY.md.</param>
-    public static IGameInput? TryCreateGameInput(bool loadOnlyFromSystem32 = false)
+    private static Version GetFileVersion(string path)
     {
         try
         {
-            IntPtr dllHandle;
-            if (loadOnlyFromSystem32)
-            {
-                if (!TryLoadGameInputDllFromSystem32Only(out dllHandle))
-                    return null;
-            }
-            else
-            {
-                if (!TryLoadGameInputDll(out dllHandle))
-                    return null;
-            }
-
-            IntPtr createPtr = NativeLibrary.GetExport(dllHandle, "GameInputCreate");
-            if (createPtr == IntPtr.Zero)
-                return null;
-
-            var create = Marshal.GetDelegateForFunctionPointer<GameInputCreateDelegate>(createPtr);
-            int hr = create(out IntPtr ppv);
-            if (hr != S_OK || ppv == IntPtr.Zero)
-                return null;
-
-            try
-            {
-                return (IGameInput)Marshal.GetObjectForIUnknown(ppv);
-            }
-            finally
-            {
-                Marshal.Release(ppv);
-            }
+            var info = FileVersionInfo.GetVersionInfo(path);
+            return new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
         }
-        catch (EntryPointNotFoundException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return null;
-        }
-        catch (DllNotFoundException)
-        {
-            return null;
-        }
-        catch (InvalidCastException)
-        {
-            return null;
-        }
-        catch (COMException)
-        {
-            return null;
+            return new Version(0, 0, 0, 0);
         }
     }
 
-    /// <summary>Enumerates connected devices via blocking device callback. Returns list of raw device pointers (caller must release).</summary>
-    /// <remarks>Uses device kind Gamepad | Controller | Keyboard | Mouse so all common devices are enumerated (matching behavior of apps like EDForceFeedbackXinput that use GameInputKindGamepad).</remarks>
-    public static List<IntPtr> EnumerateDevices(IGameInput gameInput)
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static void OnDeviceCallback(ulong callbackToken, IntPtr context, IntPtr device, ulong timestamp, uint currentStatus, uint previousStatus)
     {
-        var devicePtrs = new List<IntPtr>();
-        uint deviceKind = GameInputNative.GameInputKindGamepad | GameInputNative.GameInputKindController
-            | GameInputNative.GameInputKindKeyboard | GameInputNative.GameInputKindMouse;
-        var callback = new GameInputDeviceCallbackDelegate(DeviceCallback);
-        var contextHandle = GCHandle.Alloc(devicePtrs);
-
-        try
-        {
-            int hr = gameInput.RegisterDeviceCallback(
-                IntPtr.Zero,
-                deviceKind,
-                GameInputNative.GameInputDeviceConnected,
-                GameInputNative.GameInputBlockingEnumeration,
-                GCHandle.ToIntPtr(contextHandle),
-                Marshal.GetFunctionPointerForDelegate(callback),
-                out ulong token);
-
-            if (hr != S_OK)
-                return devicePtrs;
-
-            // Create dispatcher and run it to pump the enumeration callbacks
-            hr = gameInput.CreateDispatcher(out IntPtr dispatcherPtr);
-            if (hr == S_OK && dispatcherPtr != IntPtr.Zero)
-            {
-                try
-                {
-                    var dispatcher = (IGameInputDispatcher)Marshal.GetObjectForIUnknown(dispatcherPtr);
-                    dispatcher.Dispatch(1_000_000); // 1 second quota
-                }
-                finally
-                {
-                    Marshal.Release(dispatcherPtr);
-                }
-            }
-
-            gameInput.StopCallback(token);
-        }
-        finally
-        {
-            contextHandle.Free();
-        }
-
-        return devicePtrs;
+        try { CallbackSink.Find<DeviceTracker>(context)?.OnDevice(device, timestamp, currentStatus, previousStatus); }
+        catch { /* an exception must not unwind into native code */ }
     }
 
-    private static void DeviceCallback(ulong callbackToken, IntPtr context, IntPtr device, ulong timestamp, uint currentStatus, uint previousStatus)
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static void OnReadingCallback(ulong callbackToken, IntPtr context, IntPtr reading)
     {
-        if (device == IntPtr.Zero || context == IntPtr.Zero)
-            return;
-        var handle = GCHandle.FromIntPtr(context);
-        if (handle.Target is List<IntPtr> list)
-        {
-            Marshal.AddRef(device);
-            list.Add(device);
-        }
+        try { CallbackSink.Find<ReadingQueue>(context)?.Enqueue(callbackToken, reading); }
+        catch { /* an exception must not unwind into native code */ }
     }
 
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate void GameInputDeviceCallbackDelegate(ulong callbackToken, IntPtr context, IntPtr device, ulong timestamp, uint currentStatus, uint previousStatus);
-
-    private static readonly GameInputDeviceCallbackDelegate s_deviceEventCallback = DeviceCallbackForEvents;
-
-    private static void DeviceCallbackForEvents(ulong callbackToken, IntPtr context, IntPtr device, ulong timestamp, uint currentStatus, uint previousStatus)
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static void OnSystemButtonCallback(ulong callbackToken, IntPtr context, IntPtr device, ulong timestamp, uint currentButtons, uint previousButtons)
     {
-        if (context == IntPtr.Zero) return;
-        try
-        {
-            var handle = GCHandle.FromIntPtr(context);
-            string deviceId = device != IntPtr.Zero ? GetDeviceIdFromPtr(device) : string.Empty;
-            if (handle.Target is System.Collections.Concurrent.ConcurrentQueue<(ulong, uint, uint, string)> queue)
-                queue.Enqueue((timestamp, currentStatus, previousStatus, deviceId));
-        }
-        catch { /* ignore */ }
+        try { CallbackSink.Find<EventQueue<SystemButtonEventArgs>>(context)?.Enqueue(callbackToken, new SystemButtonEventArgs(GetDeviceIdFromPtr(device), timestamp, currentButtons, previousButtons)); }
+        catch { /* an exception must not unwind into native code */ }
     }
 
-    /// <summary>Registers for async device callbacks (connect/disconnect).</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static void OnKeyboardLayoutCallback(ulong callbackToken, IntPtr context, IntPtr device, ulong timestamp, uint currentLayout, uint previousLayout)
+    {
+        try { CallbackSink.Find<EventQueue<KeyboardLayoutEventArgs>>(context)?.Enqueue(callbackToken, new KeyboardLayoutEventArgs(GetDeviceIdFromPtr(device), timestamp, currentLayout, previousLayout)); }
+        catch { /* an exception must not unwind into native code */ }
+    }
+
+    /// <summary>Registers for device arrival and removal, starting with the devices that are already connected.</summary>
     /// <param name="gameInput">IGameInput instance.</param>
-    /// <param name="contextHandle">GCHandle to a ConcurrentQueue of (timestamp, currentStatus, previousStatus, deviceId) tuples.</param>
-    /// <param name="token">Receives the callback token for UnregisterDeviceCallback.</param>
-    /// <returns>True if registration succeeded.</returns>
-    public static bool RegisterDeviceCallbackAsync(IGameInput gameInput, GCHandle contextHandle, out ulong token)
-    {
-        token = 0;
-        if (gameInput == null || !contextHandle.IsAllocated)
-            return false;
-        int hr = gameInput.RegisterDeviceCallback(
-            IntPtr.Zero,
-            GameInputNative.GameInputKindUnknown,
-            GameInputNative.GameInputDeviceAnyStatus,
-            GameInputNative.GameInputAsyncEnumeration,
-            GCHandle.ToIntPtr(contextHandle),
-            Marshal.GetFunctionPointerForDelegate(s_deviceEventCallback),
-            out token);
-        return hr == S_OK;
-    }
+    /// <param name="statusFilter">GameInputDeviceStatus flags to report changes of.</param>
+    /// <param name="enumerationKind">Blocking (initial callbacks run before this returns) or async.</param>
+    /// <param name="sink">Receives the callbacks.</param>
+    /// <param name="token">Receives the callback token for <see cref="UnregisterCallback"/>.</param>
+    /// <returns>The HRESULT.</returns>
+    public static int RegisterDeviceCallback(IGameInput gameInput, uint statusFilter, int enumerationKind, DeviceTracker sink, out ulong token) =>
+        // The kind filter means "supports at least one of these", so GameInputKindUnknown (0) would never match anything.
+        gameInput.RegisterDeviceCallback(IntPtr.Zero, GameInputNative.GameInputKindAllDevices, statusFilter, enumerationKind, sink.ContextId, &OnDeviceCallback, out token);
 
-    /// <summary>Unregisters a device callback.</summary>
-    public static bool UnregisterDeviceCallback(IGameInput gameInput, ulong token)
-    {
-        if (gameInput == null) return false;
-        return gameInput.UnregisterCallback(token);
-    }
+    /// <summary>Registers for new input readings of a device. Returns the HRESULT.</summary>
+    public static int RegisterReadingCallback(IGameInput gameInput, IntPtr devicePtr, uint inputKind, ReadingQueue sink, out ulong token) =>
+        gameInput.RegisterReadingCallback(devicePtr, inputKind, sink.ContextId, &OnReadingCallback, out token);
 
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate void GameInputReadingCallbackDelegate(ulong callbackToken, IntPtr context, IntPtr reading, [MarshalAs(UnmanagedType.I1)] bool hasOverrunOccurred);
+    /// <summary>Registers for system button (e.g. Xbox) callbacks. A filter of 0 matches no button. Returns the HRESULT.</summary>
+    public static int RegisterSystemButtonCallback(IGameInput gameInput, IntPtr devicePtr, uint buttonFilter, EventQueue<SystemButtonEventArgs> sink, out ulong token) =>
+        gameInput.RegisterSystemButtonCallback(devicePtr, buttonFilter, sink.ContextId, &OnSystemButtonCallback, out token);
 
-    private static readonly GameInputReadingCallbackDelegate s_readingCallback = ReadingCallbackForEvents;
-
-    private static void ReadingCallbackForEvents(ulong callbackToken, IntPtr context, IntPtr reading, bool hasOverrunOccurred)
-    {
-        if (context == IntPtr.Zero || reading == IntPtr.Zero) return;
-        try
-        {
-            Marshal.AddRef(reading);
-            var handle = GCHandle.FromIntPtr(context);
-            if (handle.Target is System.Collections.Concurrent.ConcurrentQueue<(IntPtr, bool)> queue)
-                queue.Enqueue((reading, hasOverrunOccurred));
-        }
-        catch { /* ignore */ }
-    }
-
-    /// <summary>Registers for reading callbacks (new input readings). Context = GCHandle to ConcurrentQueue of (IntPtr reading, bool hasOverrun). Caller must AddRef reading when enqueueing; we do it in our static callback.</summary>
-    public static bool RegisterReadingCallback(IGameInput gameInput, IntPtr devicePtr, uint inputKind, GCHandle contextHandle, out ulong token)
-    {
-        token = 0;
-        if (gameInput == null || !contextHandle.IsAllocated)
-            return false;
-        int hr = gameInput.RegisterReadingCallback(devicePtr, inputKind, GCHandle.ToIntPtr(contextHandle), Marshal.GetFunctionPointerForDelegate(s_readingCallback), out token);
-        return hr == S_OK;
-    }
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate void GameInputSystemButtonCallbackDelegate(ulong callbackToken, IntPtr context);
-
-    private static readonly GameInputSystemButtonCallbackDelegate s_systemButtonCallback = SystemButtonCallbackForEvents;
-
-    private static void SystemButtonCallbackForEvents(ulong callbackToken, IntPtr context)
-    {
-        if (context == IntPtr.Zero) return;
-        try
-        {
-            var handle = GCHandle.FromIntPtr(context);
-            if (handle.Target is System.Collections.Concurrent.ConcurrentQueue<object> queue)
-                queue.Enqueue(null!); // signal that callback fired
-        }
-        catch { /* ignore */ }
-    }
-
-    /// <summary>Registers for system button (e.g. Xbox) callbacks. Context = GCHandle to ConcurrentQueue (we enqueue a sentinel when fired).</summary>
-    public static bool RegisterSystemButtonCallback(IGameInput gameInput, IntPtr devicePtr, uint buttonFilter, GCHandle contextHandle, out ulong token)
-    {
-        token = 0;
-        if (gameInput == null || !contextHandle.IsAllocated)
-            return false;
-        int hr = gameInput.RegisterSystemButtonCallback(devicePtr, buttonFilter, GCHandle.ToIntPtr(contextHandle), Marshal.GetFunctionPointerForDelegate(s_systemButtonCallback), out token);
-        return hr == S_OK;
-    }
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate void GameInputKeyboardLayoutCallbackDelegate(ulong callbackToken, IntPtr context);
-
-    private static readonly GameInputKeyboardLayoutCallbackDelegate s_keyboardLayoutCallback = KeyboardLayoutCallbackForEvents;
-
-    private static void KeyboardLayoutCallbackForEvents(ulong callbackToken, IntPtr context)
-    {
-        if (context == IntPtr.Zero) return;
-        try
-        {
-            var handle = GCHandle.FromIntPtr(context);
-            if (handle.Target is System.Collections.Concurrent.ConcurrentQueue<object> queue)
-                queue.Enqueue(null!);
-        }
-        catch { /* ignore */ }
-    }
-
-    /// <summary>Registers for keyboard layout change callbacks. Context = GCHandle to ConcurrentQueue (we enqueue a sentinel when fired).</summary>
-    public static bool RegisterKeyboardLayoutCallback(IGameInput gameInput, IntPtr devicePtr, GCHandle contextHandle, out ulong token)
-    {
-        token = 0;
-        if (gameInput == null || !contextHandle.IsAllocated)
-            return false;
-        int hr = gameInput.RegisterKeyboardLayoutCallback(devicePtr, GCHandle.ToIntPtr(contextHandle), Marshal.GetFunctionPointerForDelegate(s_keyboardLayoutCallback), out token);
-        return hr == S_OK;
-    }
+    /// <summary>Registers for keyboard layout change callbacks. Returns the HRESULT.</summary>
+    public static int RegisterKeyboardLayoutCallback(IGameInput gameInput, IntPtr devicePtr, EventQueue<KeyboardLayoutEventArgs> sink, out ulong token) =>
+        gameInput.RegisterKeyboardLayoutCallback(devicePtr, sink.ContextId, &OnKeyboardLayoutCallback, out token);
 
     /// <summary>Unregisters any callback by token.</summary>
     public static bool UnregisterCallback(IGameInput gameInput, ulong token)
     {
         if (gameInput == null) return false;
         return gameInput.UnregisterCallback(token);
-    }
-
-    /// <summary>Dispatches pending callbacks (call from game loop).</summary>
-    /// <param name="gameInput">IGameInput instance.</param>
-    /// <param name="quotaMicroseconds">Max time to spend dispatching.</param>
-    /// <returns>True if dispatcher ran.</returns>
-    public static bool DispatchCallbacks(IGameInput gameInput, ulong quotaMicroseconds = 1000)
-    {
-        if (gameInput == null) return false;
-        int hr = gameInput.CreateDispatcher(out IntPtr dispatcherPtr);
-        if (hr != S_OK || dispatcherPtr == IntPtr.Zero)
-            return false;
-        try
-        {
-            var dispatcher = (IGameInputDispatcher)Marshal.GetObjectForIUnknown(dispatcherPtr);
-            return dispatcher.Dispatch(quotaMicroseconds);
-        }
-        finally
-        {
-            Marshal.Release(dispatcherPtr);
-        }
     }
 
     /// <summary>Creates a dispatcher and its wait handle. Caller must release dispatcher and close wait handle when done.</summary>
@@ -414,7 +269,7 @@ internal static partial class GameInputInterop
         if (hr != S_OK || dispatcherPtr == IntPtr.Zero) return false;
         try
         {
-            var dispatcher = (IGameInputDispatcher)Marshal.GetObjectForIUnknown(dispatcherPtr);
+            var dispatcher = new IGameInputDispatcher(dispatcherPtr);
             hr = dispatcher.OpenWaitHandle(out waitHandlePtr);
             if (hr != S_OK || waitHandlePtr == IntPtr.Zero)
             {
@@ -440,264 +295,96 @@ internal static partial class GameInputInterop
         catch { /* ignore */ }
     }
 
-    private delegate int GameInputCreateDelegate(out IntPtr ppv);
+    // The first failure of the last attempt to create GameInput. The newest DLL is tried first, so this is the one that matters.
+    private static (int Win32Error, string? Exception) s_loadFailure;
 
-    private static int _lastTryLoadWin32Error;
-    private static string? _lastTryLoadException;
-
-    /// <summary>After init fails with DLL loaded false: returns the Win32 error and/or exception from the main load path (TryLoadByPath). Use to see why the main path failed while GetLastLoadError may succeed when called later.</summary>
+    /// <summary>After init fails: returns the first Win32 error or exception of the last load attempt, and clears it.</summary>
     public static (int Win32Error, string? ExceptionMessage) GetMainPathLoadFailure()
     {
-        int err = _lastTryLoadWin32Error;
-        string? ex = _lastTryLoadException;
-        _lastTryLoadWin32Error = 0;
-        _lastTryLoadException = null;
-        return (err, ex);
+        var failure = s_loadFailure;
+        s_loadFailure = default;
+        return failure;
     }
 
     private static bool TryLoadByPath(string fullPath, out IntPtr handle)
     {
         handle = IntPtr.Zero;
-        _lastTryLoadWin32Error = 0;
-        _lastTryLoadException = null;
-        if (string.IsNullOrEmpty(fullPath))
-            return false;
         try
         {
-            if (!File.Exists(fullPath))
-            {
-                _lastTryLoadException = $"File.Exists false: {fullPath}";
-                return false;
-            }
-            if (OperatingSystem.IsWindows())
-            {
-                handle = LoadLibraryExW(fullPath, IntPtr.Zero, 0);
-                if (handle != IntPtr.Zero)
-                    return true;
-                _lastTryLoadWin32Error = Marshal.GetLastWin32Error();
-                return false;
-            }
-            return NativeLibrary.TryLoad(fullPath, out handle);
+            handle = LoadLibraryExW(fullPath, IntPtr.Zero, 0);
+            if (handle != IntPtr.Zero)
+                return true;
+            if (s_loadFailure == default)
+                s_loadFailure = (Marshal.GetLastWin32Error(), null);
         }
         catch (Exception ex)
         {
-            _lastTryLoadException = ex.Message;
-            return false;
+            if (s_loadFailure == default)
+                s_loadFailure = (0, ex.Message);
         }
-    }
-
-    private static bool TryLoadGameInputDll(out IntPtr handle)
-    {
-        handle = IntPtr.Zero;
-        if (!OperatingSystem.IsWindows())
-            return false;
-
-        // 1) System32 first (same path/order as diagnostic that succeeds on this machine)
-        if (TryLoadGameInputDllFromSystem32Only(out handle))
-            return true;
-
-        // 2) Application directory
-        string? appDir = AppContext.BaseDirectory;
-        if (!string.IsNullOrEmpty(appDir))
-        {
-            if (TryLoadByPath(Path.Combine(appDir, "GameInput.dll"), out handle))
-                return true;
-            if (TryLoadByPath(Path.Combine(appDir, "GameInputRedist.dll"), out handle))
-                return true;
-        }
-
-        // 3) Default search path (no full path)
-        if (NativeLibrary.TryLoad("GameInput.dll", out handle))
-            return true;
-
         return false;
     }
 
-    /// <summary>Loads GameInput DLL only from System32 (no app directory or default path). Use for maximum security to avoid DLL hijacking. See docs/SECURITY.md.</summary>
-    /// <returns>True if GameInput.dll or GameInputRedist.dll was loaded from System32.</returns>
-    public static bool TryLoadGameInputDllFromSystem32Only(out IntPtr handle)
+    /// <summary>Gets the native device info struct. Valid while the caller holds a reference to the device.</summary>
+    private static bool TryGetNativeDeviceInfo(IntPtr devicePtr, out GameInputDeviceInfo* info)
     {
-        handle = IntPtr.Zero;
-        if (!OperatingSystem.IsWindows())
-            return false;
-        string? systemDir = Environment.SystemDirectory;
-        if (string.IsNullOrEmpty(systemDir))
-            return false;
-        if (TryLoadByPath(Path.Combine(systemDir, "GameInput.dll"), out handle))
-            return true;
-        if (TryLoadByPath(Path.Combine(systemDir, "GameInputRedist.dll"), out handle))
-            return true;
-        return false;
+        info = null;
+        return devicePtr != IntPtr.Zero && new IGameInputDevice(devicePtr).GetDeviceInfo(out info) == S_OK && info != null;
     }
 
     /// <summary>Gets device info from a raw device pointer. Returns (supportedInputKind, displayName).</summary>
-    public static (uint SupportedInput, string DisplayName) GetDeviceInfoFromPtr(IntPtr devicePtr)
-    {
-        if (devicePtr == IntPtr.Zero)
-            return (0, string.Empty);
-
-        try
-        {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
-            int hr = device.GetDeviceInfo(out IntPtr infoPtr);
-            if (hr != S_OK || infoPtr == IntPtr.Zero)
-                return (0, string.Empty);
-
-            uint supportedInput = (uint)Marshal.ReadInt32(infoPtr, OffsetSupportedInput);
-            // Display name: per Microsoft docs strings are UTF-8. On PC, reading the displayName pointer can cause
-            // AccessViolation (layout or memory protection may differ). Return empty so enumeration always succeeds.
-            return (supportedInput, string.Empty);
-        }
-        catch
-        {
-            return (0, string.Empty);
-        }
-    }
+    public static (uint SupportedInput, string DisplayName) GetDeviceInfoFromPtr(IntPtr devicePtr) =>
+        TryGetNativeDeviceInfo(devicePtr, out var info) ? (info->SupportedInput, PtrToUtf8(info->DisplayName)) : (0, string.Empty);
 
     /// <summary>Gets a stable device ID string from the device (for IInputDevice.DeviceId).</summary>
-    public static string GetDeviceIdFromPtr(IntPtr devicePtr)
-    {
-        if (devicePtr == IntPtr.Zero)
-            return string.Empty;
-        try
-        {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
-            int hr = device.GetDeviceInfo(out IntPtr infoPtr);
-            if (hr != S_OK || infoPtr == IntPtr.Zero)
-                return string.Empty;
-            // Use deviceId bytes as base for a string ID
-            var idBytes = new byte[Native.AppLocalDeviceId.Size];
-            Marshal.Copy(IntPtr.Add(infoPtr, 26), idBytes, 0, Native.AppLocalDeviceId.Size);
-            return Convert.ToHexString(idBytes);
-        }
-        catch
-        {
-            return string.Empty;
-        }
-    }
+    public static string GetDeviceIdFromPtr(IntPtr devicePtr) =>
+        TryGetNativeDeviceInfo(devicePtr, out var info) ? Convert.ToHexString(info->DeviceId.ToArray()) : string.Empty;
 
     /// <summary>Gets the full device info struct from a device pointer. Returns null if the device or GetDeviceInfo fails.</summary>
     public static DeviceInfo? GetFullDeviceInfo(IntPtr devicePtr)
     {
-        if (devicePtr == IntPtr.Zero)
+        if (!TryGetNativeDeviceInfo(devicePtr, out var info))
             return null;
-        try
+
+        return new DeviceInfo
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
-            int hr = device.GetDeviceInfo(out IntPtr infoPtr);
-            if (hr != S_OK || infoPtr == IntPtr.Zero)
-                return null;
-
-            ushort vendorId = (ushort)Marshal.ReadInt16(infoPtr, OffsetVendorId);
-            ushort productId = (ushort)Marshal.ReadInt16(infoPtr, OffsetVendorId + 2);
-            ushort revisionNumber = (ushort)Marshal.ReadInt16(infoPtr, OffsetVendorId + 4);
-            ushort usagePage = (ushort)Marshal.ReadInt16(infoPtr, OffsetUsage);
-            ushort usageId = (ushort)Marshal.ReadInt16(infoPtr, OffsetUsage + 2);
-            var usage = new GameInputUsage { Page = usagePage, Id = usageId };
-
-            var hw = new GameInputVersion
-            {
-                Major = (ushort)Marshal.ReadInt16(infoPtr, OffsetHardwareVersion),
-                Minor = (ushort)Marshal.ReadInt16(infoPtr, OffsetHardwareVersion + 2),
-                Build = (ushort)Marshal.ReadInt16(infoPtr, OffsetHardwareVersion + 4),
-                Revision = (ushort)Marshal.ReadInt16(infoPtr, OffsetHardwareVersion + 6)
-            };
-            var fw = new GameInputVersion
-            {
-                Major = (ushort)Marshal.ReadInt16(infoPtr, OffsetFirmwareVersion),
-                Minor = (ushort)Marshal.ReadInt16(infoPtr, OffsetFirmwareVersion + 2),
-                Build = (ushort)Marshal.ReadInt16(infoPtr, OffsetFirmwareVersion + 4),
-                Revision = (ushort)Marshal.ReadInt16(infoPtr, OffsetFirmwareVersion + 6)
-            };
-
-            var deviceIdBytes = new byte[Native.AppLocalDeviceId.Size];
-            Marshal.Copy(IntPtr.Add(infoPtr, OffsetDeviceId), deviceIdBytes, 0, deviceIdBytes.Length);
-            var deviceRootIdBytes = new byte[Native.AppLocalDeviceId.Size];
-            Marshal.Copy(IntPtr.Add(infoPtr, OffsetDeviceRootId), deviceRootIdBytes, 0, deviceRootIdBytes.Length);
-
-            uint deviceFamily = (uint)Marshal.ReadInt32(infoPtr, OffsetDeviceFamily);
-            uint supportedInput = (uint)Marshal.ReadInt32(infoPtr, OffsetSupportedInput);
-            uint supportedRumbleMotors = (uint)Marshal.ReadInt32(infoPtr, OffsetSupportedRumbleMotors);
-            uint supportedSystemButtons = (uint)Marshal.ReadInt32(infoPtr, OffsetSupportedSystemButtons);
-
-            var containerIdBytes = new byte[16];
-            Marshal.Copy(IntPtr.Add(infoPtr, OffsetContainerId), containerIdBytes, 0, 16);
-            var containerId = new Guid(containerIdBytes);
-
-            // displayName and pnpPath are const char* (UTF-8) per Microsoft docs. Reading them on PC can cause
-            // AccessViolation (uncatchable); use empty until a safe read is available (e.g. native probe).
-            string displayName = string.Empty;
-            string pnpPath = string.Empty;
-
-            bool hasKeyboardInfo = Marshal.ReadIntPtr(infoPtr, OffsetKeyboardInfo) != IntPtr.Zero;
-            bool hasMouseInfo = Marshal.ReadIntPtr(infoPtr, OffsetMouseInfo) != IntPtr.Zero;
-            bool hasSensorsInfo = Marshal.ReadIntPtr(infoPtr, OffsetSensorsInfo) != IntPtr.Zero;
-            bool hasControllerInfo = Marshal.ReadIntPtr(infoPtr, OffsetControllerInfo) != IntPtr.Zero;
-            bool hasArcadeStickInfo = Marshal.ReadIntPtr(infoPtr, OffsetArcadeStickInfo) != IntPtr.Zero;
-            bool hasFlightStickInfo = Marshal.ReadIntPtr(infoPtr, OffsetFlightStickInfo) != IntPtr.Zero;
-            bool hasGamepadInfo = Marshal.ReadIntPtr(infoPtr, OffsetGamepadInfo) != IntPtr.Zero;
-            bool hasRacingWheelInfo = Marshal.ReadIntPtr(infoPtr, OffsetRacingWheelInfo) != IntPtr.Zero;
-
-            uint forceFeedbackMotorCount = (uint)Marshal.ReadInt32(infoPtr, OffsetForceFeedbackMotorCount);
-            bool hasForceFeedbackMotorInfo = Marshal.ReadIntPtr(infoPtr, OffsetForceFeedbackMotorInfo) != IntPtr.Zero;
-            uint inputReportCount = (uint)Marshal.ReadInt32(infoPtr, OffsetInputReportCount);
-            bool hasInputReportInfo = Marshal.ReadIntPtr(infoPtr, OffsetInputReportInfo) != IntPtr.Zero;
-            uint outputReportCount = (uint)Marshal.ReadInt32(infoPtr, OffsetOutputReportCount);
-            bool hasOutputReportInfo = Marshal.ReadIntPtr(infoPtr, OffsetOutputReportInfo) != IntPtr.Zero;
-
-            return new DeviceInfo
-            {
-                VendorId = vendorId,
-                ProductId = productId,
-                RevisionNumber = revisionNumber,
-                Usage = usage,
-                HardwareVersion = hw,
-                FirmwareVersion = fw,
-                DeviceId = deviceIdBytes,
-                DeviceRootId = deviceRootIdBytes,
-                DeviceFamily = deviceFamily,
-                SupportedInput = supportedInput,
-                SupportedRumbleMotors = supportedRumbleMotors,
-                SupportedSystemButtons = supportedSystemButtons,
-                ContainerId = containerId,
-                DisplayName = displayName,
-                PnpPath = pnpPath,
-                HasKeyboardInfo = hasKeyboardInfo,
-                HasMouseInfo = hasMouseInfo,
-                HasSensorsInfo = hasSensorsInfo,
-                HasControllerInfo = hasControllerInfo,
-                HasArcadeStickInfo = hasArcadeStickInfo,
-                HasFlightStickInfo = hasFlightStickInfo,
-                HasGamepadInfo = hasGamepadInfo,
-                HasRacingWheelInfo = hasRacingWheelInfo,
-                ForceFeedbackMotorCount = forceFeedbackMotorCount,
-                HasForceFeedbackMotorInfo = hasForceFeedbackMotorInfo,
-                InputReportCount = inputReportCount,
-                HasInputReportInfo = hasInputReportInfo,
-                OutputReportCount = outputReportCount,
-                HasOutputReportInfo = hasOutputReportInfo
-            };
-        }
-        catch
-        {
-            return null;
-        }
+            VendorId = info->VendorId,
+            ProductId = info->ProductId,
+            RevisionNumber = info->RevisionNumber,
+            Usage = new GameInputUsage { Page = info->Usage.Page, Id = info->Usage.Id },
+            HardwareVersion = ToVersion(info->HardwareVersion),
+            FirmwareVersion = ToVersion(info->FirmwareVersion),
+            DeviceId = info->DeviceId.ToArray(),
+            DeviceRootId = info->DeviceRootId.ToArray(),
+            DeviceFamily = (uint)info->DeviceFamily,
+            SupportedInput = info->SupportedInput,
+            SupportedRumbleMotors = info->SupportedRumbleMotors,
+            SupportedSystemButtons = info->SupportedSystemButtons,
+            ContainerId = info->ContainerId,
+            DisplayName = PtrToUtf8(info->DisplayName),
+            PnpPath = PtrToUtf8(info->PnpPath),
+            HasKeyboardInfo = info->KeyboardInfo != IntPtr.Zero,
+            HasMouseInfo = info->MouseInfo != IntPtr.Zero,
+            HasSensorsInfo = info->SensorsInfo != IntPtr.Zero,
+            HasControllerInfo = info->ControllerInfo != IntPtr.Zero,
+            HasArcadeStickInfo = info->ArcadeStickInfo != IntPtr.Zero,
+            HasFlightStickInfo = info->FlightStickInfo != IntPtr.Zero,
+            HasGamepadInfo = info->GamepadInfo != IntPtr.Zero,
+            HasRacingWheelInfo = info->RacingWheelInfo != IntPtr.Zero,
+            ForceFeedbackMotorCount = info->ForceFeedbackMotorCount,
+            HasForceFeedbackMotorInfo = info->ForceFeedbackMotorInfo != IntPtr.Zero,
+            InputReportCount = info->InputReportCount,
+            HasInputReportInfo = info->InputReportInfo != IntPtr.Zero,
+            OutputReportCount = info->OutputReportCount,
+            HasOutputReportInfo = info->OutputReportInfo != IntPtr.Zero
+        };
     }
+
+    private static GameInputVersion ToVersion(GameInputNativeVersion v) =>
+        new() { Major = v.Major, Minor = v.Minor, Build = v.Build, Revision = v.Revision };
 
     /// <summary>Reads a null-terminated UTF-8 string from native memory (GameInputDeviceInfo strings are UTF-8 per Microsoft docs).</summary>
-    private static string PtrToUtf8(IntPtr ptr, int maxByteLength = 512)
-    {
-        if (ptr == IntPtr.Zero)
-            return string.Empty;
-        int len = 0;
-        while (len < maxByteLength && Marshal.ReadByte(ptr, len) != 0)
-            len++;
-        if (len == 0)
-            return string.Empty;
-        var bytes = new byte[len];
-        Marshal.Copy(ptr, bytes, 0, len);
-        return System.Text.Encoding.UTF8.GetString(bytes);
-    }
+    private static string PtrToUtf8(IntPtr ptr) => Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
 
     /// <summary>Plays a constant force feedback effect on a motor. Fire-and-forget; for granular control use CreateForceFeedbackEffectConstantRetain and wrap in ForceFeedbackEffect.</summary>
     /// <param name="devicePtr">Native device pointer.</param>
@@ -709,16 +396,12 @@ internal static partial class GameInputInterop
     {
         IntPtr effectPtr = CreateForceFeedbackEffectConstantRetain(devicePtr, motorIndex, durationMicroseconds, intensity);
         if (effectPtr == IntPtr.Zero) return false;
-        try
-        {
-            var effect = (Native.IGameInputForceFeedbackEffect)Marshal.GetObjectForIUnknown(effectPtr);
-            effect.SetState((int)Native.GameInputFeedbackEffectState.Running);
-            return true;
-        }
-        finally
-        {
-            Marshal.Release(effectPtr);
-        }
+        new IGameInputForceFeedbackEffect(effectPtr).SetState((int)Native.GameInputFeedbackEffectState.Running);
+
+        // Microsoft does not document whether releasing an effect stops it, so keep it alive until it has finished playing.
+        TimeSpan lifetime = TimeSpan.FromMilliseconds(Math.Min(durationMicroseconds / 1000 + 100, int.MaxValue));
+        _ = Task.Delay(lifetime).ContinueWith(static (_, state) => Marshal.Release((IntPtr)state!), effectPtr, TaskScheduler.Default);
+        return true;
     }
 
     /// <summary>Creates a constant force feedback effect and returns the effect pointer (caller must release or wrap in ForceFeedbackEffect). Effect is not started; call SetState(Running) or use the wrapper.</summary>
@@ -727,7 +410,7 @@ internal static partial class GameInputInterop
         var envelope = new Native.GameInputForceFeedbackEnvelope
         {
             AttackDuration = 0,
-            SustainDuration = durationMicroseconds * 10,
+            SustainDuration = durationMicroseconds,
             ReleaseDuration = 0,
             AttackGain = 1f,
             SustainGain = 1f,
@@ -756,10 +439,10 @@ internal static partial class GameInputInterop
             return IntPtr.Zero;
         try
         {
-            var device = (Native.IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
+            var device = new IGameInputDevice(devicePtr);
             int hr = device.CreateForceFeedbackEffect((uint)motorIndex, in paramsUnion, out IntPtr effectPtr);
             if (hr != S_OK || effectPtr == IntPtr.Zero) return IntPtr.Zero;
-            var effect = (Native.IGameInputForceFeedbackEffect)Marshal.GetObjectForIUnknown(effectPtr);
+            var effect = new IGameInputForceFeedbackEffect(effectPtr);
             effect.SetParams(in paramsUnion);
             return effectPtr;
         }
@@ -893,7 +576,7 @@ internal static partial class GameInputInterop
         if (effectPtr == IntPtr.Zero) return (int)Native.GameInputFeedbackEffectState.Stopped;
         try
         {
-            var effect = (Native.IGameInputForceFeedbackEffect)Marshal.GetObjectForIUnknown(effectPtr);
+            var effect = new IGameInputForceFeedbackEffect(effectPtr);
             return effect.GetState();
         }
         catch { return (int)Native.GameInputFeedbackEffectState.Stopped; }
@@ -905,7 +588,7 @@ internal static partial class GameInputInterop
         if (effectPtr == IntPtr.Zero) return;
         try
         {
-            var effect = (Native.IGameInputForceFeedbackEffect)Marshal.GetObjectForIUnknown(effectPtr);
+            var effect = new IGameInputForceFeedbackEffect(effectPtr);
             effect.SetState(state);
         }
         catch { /* ignore */ }
@@ -917,7 +600,7 @@ internal static partial class GameInputInterop
         if (effectPtr == IntPtr.Zero) return 0f;
         try
         {
-            var effect = (Native.IGameInputForceFeedbackEffect)Marshal.GetObjectForIUnknown(effectPtr);
+            var effect = new IGameInputForceFeedbackEffect(effectPtr);
             return effect.GetGain();
         }
         catch { return 0f; }
@@ -929,7 +612,7 @@ internal static partial class GameInputInterop
         if (effectPtr == IntPtr.Zero) return;
         try
         {
-            var effect = (Native.IGameInputForceFeedbackEffect)Marshal.GetObjectForIUnknown(effectPtr);
+            var effect = new IGameInputForceFeedbackEffect(effectPtr);
             effect.SetGain(Math.Clamp(gain, 0f, 1f));
         }
         catch { /* ignore */ }
@@ -941,7 +624,7 @@ internal static partial class GameInputInterop
         if (effectPtr == IntPtr.Zero) return 0;
         try
         {
-            var effect = (Native.IGameInputForceFeedbackEffect)Marshal.GetObjectForIUnknown(effectPtr);
+            var effect = new IGameInputForceFeedbackEffect(effectPtr);
             return effect.GetMotorIndex();
         }
         catch { return 0; }
@@ -961,7 +644,7 @@ internal static partial class GameInputInterop
             return;
         try
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
+            var device = new IGameInputDevice(devicePtr);
             var rumble = new GameInputRumbleParams
             {
                 LowFrequency = Math.Clamp(lowFrequency, 0f, 1f),
@@ -974,7 +657,7 @@ internal static partial class GameInputInterop
         catch { /* ignore */ }
     }
 
-    /// <summary>Releases a device pointer obtained from EnumerateDevices.</summary>
+    /// <summary>Releases one reference to a device.</summary>
     public static void ReleaseDevice(IntPtr devicePtr)
     {
         if (devicePtr != IntPtr.Zero)
@@ -1005,11 +688,9 @@ internal static partial class GameInputInterop
             return IntPtr.Zero;
         try
         {
-            var id = Native.AppLocalDeviceId.Create();
-            Array.Copy(deviceIdBytes, 0, id.Value!, 0, Native.AppLocalDeviceId.Size);
+            var id = Native.AppLocalDeviceId.FromBytes(deviceIdBytes);
             int hr = gameInput.FindDeviceFromId(in id, out IntPtr device);
             if (hr != S_OK || device == IntPtr.Zero) return IntPtr.Zero;
-            Marshal.AddRef(device);
             return device;
         }
         catch { return IntPtr.Zero; }
@@ -1027,7 +708,6 @@ internal static partial class GameInputInterop
         {
             int hr = gameInput.FindDeviceFromPlatformString(platformString, out IntPtr device);
             if (hr != S_OK || device == IntPtr.Zero) return IntPtr.Zero;
-            Marshal.AddRef(device);
             return device;
         }
         catch { return IntPtr.Zero; }
@@ -1047,23 +727,25 @@ internal static partial class GameInputInterop
         if (devicePtr == IntPtr.Zero) return 0;
         try
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
+            var device = new IGameInputDevice(devicePtr);
             return device.GetDeviceStatus();
         }
         catch { return 0; }
     }
 
-    /// <summary>Gets haptic info (location count, etc.).</summary>
-    public static bool GetHapticInfo(IntPtr devicePtr, out Native.GameInputHapticInfo info)
+    /// <summary>Gets haptic info. Returns an empty struct if the device has none (or not yet).</summary>
+    public static HapticInfo GetHapticInfo(IntPtr devicePtr)
     {
-        info = default;
-        if (devicePtr == IntPtr.Zero) return false;
-        try
+        if (devicePtr == IntPtr.Zero || new IGameInputDevice(devicePtr).GetHapticInfo(out var native) != S_OK)
+            return default;
+        ReadOnlySpan<Guid> locations = native.Locations;
+        string audioEndpointId = new string(new ReadOnlySpan<char>(native.AudioEndpointId, GameInputHapticInfo.MaxAudioEndpointIdSize)).Split('\0')[0];
+        return new HapticInfo
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
-            return device.GetHapticInfo(out info) == S_OK;
-        }
-        catch { return false; }
+            LocationCount = native.LocationCount,
+            LocationIds = locations[..(int)Math.Min(native.LocationCount, GameInputHapticInfo.MaxLocations)].ToArray(),
+            AudioEndpointId = audioEndpointId.Length != 0 ? audioEndpointId : null
+        };
     }
 
     /// <summary>Sets the master gain for a force feedback motor (0–1).</summary>
@@ -1072,7 +754,7 @@ internal static partial class GameInputInterop
         if (devicePtr == IntPtr.Zero || motorIndex > 7) return;
         try
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
+            var device = new IGameInputDevice(devicePtr);
             device.SetForceFeedbackMotorGain(motorIndex, Math.Clamp(gain, 0f, 1f));
         }
         catch { /* ignore */ }
@@ -1084,7 +766,7 @@ internal static partial class GameInputInterop
         if (devicePtr == IntPtr.Zero || motorIndex > 7) return false;
         try
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
+            var device = new IGameInputDevice(devicePtr);
             return device.IsForceFeedbackMotorPoweredOn(motorIndex);
         }
         catch { return false; }
@@ -1096,7 +778,7 @@ internal static partial class GameInputInterop
         if (devicePtr == IntPtr.Zero) return 0;
         try
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
+            var device = new IGameInputDevice(devicePtr);
             return device.GetExtraAxisCount(inputKind, out uint count) == S_OK ? count : 0;
         }
         catch { return 0; }
@@ -1108,7 +790,7 @@ internal static partial class GameInputInterop
         if (devicePtr == IntPtr.Zero) return 0;
         try
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
+            var device = new IGameInputDevice(devicePtr);
             return device.GetExtraButtonCount(inputKind, out uint count) == S_OK ? count : 0;
         }
         catch { return 0; }
@@ -1121,21 +803,17 @@ internal static partial class GameInputInterop
         if (devicePtr == IntPtr.Zero) return Array.Empty<uint>();
         try
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
+            var device = new IGameInputDevice(devicePtr);
             if (device.GetExtraAxisCount(inputKind, out uint count) != S_OK || count == 0)
                 return Array.Empty<uint>();
             count = (uint)Math.Min(count, MaxExtraAxisOrButtonCount);
-            var buffer = new uint[count];
-            IntPtr ptr = Marshal.AllocHGlobal((int)(count * sizeof(uint)));
-            try
+            var native = new byte[count];  // uint8_t per index
+            fixed (byte* ptr = native)
             {
-                if (device.GetExtraAxisIndexes(inputKind, count, ptr) != S_OK)
+                if (device.GetExtraAxisIndexes(inputKind, count, (IntPtr)ptr) != S_OK)
                     return Array.Empty<uint>();
-                for (int i = 0; i < count; i++)
-                    buffer[i] = (uint)Marshal.ReadInt32(ptr, i * sizeof(uint));
-                return buffer;
             }
-            finally { Marshal.FreeHGlobal(ptr); }
+            return Array.ConvertAll(native, static index => (uint)index);
         }
         catch { return Array.Empty<uint>(); }
     }
@@ -1147,21 +825,17 @@ internal static partial class GameInputInterop
         if (devicePtr == IntPtr.Zero) return Array.Empty<uint>();
         try
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
+            var device = new IGameInputDevice(devicePtr);
             if (device.GetExtraButtonCount(inputKind, out uint count) != S_OK || count == 0)
                 return Array.Empty<uint>();
             count = (uint)Math.Min(count, MaxExtraAxisOrButtonCount);
-            var buffer = new uint[count];
-            IntPtr ptr = Marshal.AllocHGlobal((int)(count * sizeof(uint)));
-            try
+            var native = new byte[count];  // uint8_t per index
+            fixed (byte* ptr = native)
             {
-                if (device.GetExtraButtonIndexes(inputKind, count, ptr) != S_OK)
+                if (device.GetExtraButtonIndexes(inputKind, count, (IntPtr)ptr) != S_OK)
                     return Array.Empty<uint>();
-                for (int i = 0; i < count; i++)
-                    buffer[i] = (uint)Marshal.ReadInt32(ptr, i * sizeof(uint));
-                return buffer;
             }
-            finally { Marshal.FreeHGlobal(ptr); }
+            return Array.ConvertAll(native, static index => (uint)index);
         }
         catch { return Array.Empty<uint>(); }
     }
@@ -1175,7 +849,7 @@ internal static partial class GameInputInterop
         if (bufferOut != null && bufferOut.Length > MaxDirectInputEscapeBufferSize) return (false, 0);
         try
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
+            var device = new IGameInputDevice(devicePtr);
             uint inSize = (uint)(bufferIn?.Length ?? 0);
             uint outSize = (uint)(bufferOut?.Length ?? 0);
             IntPtr pIn = IntPtr.Zero, pOut = IntPtr.Zero;
@@ -1208,86 +882,61 @@ internal static partial class GameInputInterop
         if (devicePtr == IntPtr.Zero) return IntPtr.Zero;
         try
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
+            var device = new IGameInputDevice(devicePtr);
             if (device.CreateInputMapper(out IntPtr mapper) != S_OK || mapper == IntPtr.Zero) return IntPtr.Zero;
-            Marshal.AddRef(mapper);
             return mapper;
         }
         catch { return IntPtr.Zero; }
     }
 
-    // IGameInputMapper vtable slots (3–9); slot 0–2 are IUnknown.
-    private const int MapperSlotGamepadAxis = 3;
-    private const int MapperSlotGamepadButton = 4;
-    private const int MapperSlotFlightStickAxis = 5;
-    private const int MapperSlotFlightStickButton = 6;
-    private const int MapperSlotRacingWheelAxis = 7;
-    private const int MapperSlotRacingWheelButton = 8;
-    private const int MapperSlotArcadeStickButton = 9;
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate bool GetAxisMappingDelegate(IntPtr thisPtr, int element, out Native.GameInputAxisMapping mapping);
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate bool GetButtonMappingDelegate(IntPtr thisPtr, int element, out Native.GameInputButtonMapping mapping);
-
-    private static bool TryGetMapperAxis(IntPtr mapperPtr, int slot, int element, out Native.GameInputAxisMapping mapping)
-    {
-        mapping = default;
-        if (mapperPtr == IntPtr.Zero) return false;
-        try
-        {
-            IntPtr vtable = Marshal.ReadIntPtr(mapperPtr);
-            IntPtr fn = Marshal.ReadIntPtr(vtable, slot * IntPtr.Size);
-            if (fn == IntPtr.Zero) return false;
-            var d = Marshal.GetDelegateForFunctionPointer<GetAxisMappingDelegate>(fn);
-            return d(mapperPtr, element, out mapping);
-        }
-        catch { return false; }
-    }
-
-    private static bool TryGetMapperButton(IntPtr mapperPtr, int slot, int element, out Native.GameInputButtonMapping mapping)
-    {
-        mapping = default;
-        if (mapperPtr == IntPtr.Zero) return false;
-        try
-        {
-            IntPtr vtable = Marshal.ReadIntPtr(mapperPtr);
-            IntPtr fn = Marshal.ReadIntPtr(vtable, slot * IntPtr.Size);
-            if (fn == IntPtr.Zero) return false;
-            var d = Marshal.GetDelegateForFunctionPointer<GetButtonMappingDelegate>(fn);
-            return d(mapperPtr, element, out mapping);
-        }
-        catch { return false; }
-    }
-
     /// <summary>Gets gamepad axis mapping. Used by <see cref="Abstractions.InputMapper"/>.</summary>
-    public static bool TryGetGamepadAxisMappingInfo(IntPtr mapperPtr, int axisElement, out Native.GameInputAxisMapping mapping) =>
-        TryGetMapperAxis(mapperPtr, MapperSlotGamepadAxis, axisElement, out mapping);
+    public static bool TryGetGamepadAxisMappingInfo(IntPtr mapperPtr, int element, out Native.GameInputAxisMapping mapping)
+    {
+        mapping = default;
+        return mapperPtr != IntPtr.Zero && new IGameInputMapper(mapperPtr).GetGamepadAxisMappingInfo(element, out mapping);
+    }
 
-    /// <summary>Gets gamepad button mapping.</summary>
-    public static bool TryGetGamepadButtonMappingInfo(IntPtr mapperPtr, int buttonElement, out Native.GameInputButtonMapping mapping) =>
-        TryGetMapperButton(mapperPtr, MapperSlotGamepadButton, buttonElement, out mapping);
+    /// <summary>Gets gamepad button mapping. Used by <see cref="Abstractions.InputMapper"/>.</summary>
+    public static bool TryGetGamepadButtonMappingInfo(IntPtr mapperPtr, int element, out Native.GameInputButtonMapping mapping)
+    {
+        mapping = default;
+        return mapperPtr != IntPtr.Zero && new IGameInputMapper(mapperPtr).GetGamepadButtonMappingInfo(element, out mapping);
+    }
 
-    /// <summary>Gets flight stick axis mapping.</summary>
-    public static bool TryGetFlightStickAxisMappingInfo(IntPtr mapperPtr, int axisElement, out Native.GameInputAxisMapping mapping) =>
-        TryGetMapperAxis(mapperPtr, MapperSlotFlightStickAxis, axisElement, out mapping);
+    /// <summary>Gets flight stick axis mapping. Used by <see cref="Abstractions.InputMapper"/>.</summary>
+    public static bool TryGetFlightStickAxisMappingInfo(IntPtr mapperPtr, int element, out Native.GameInputAxisMapping mapping)
+    {
+        mapping = default;
+        return mapperPtr != IntPtr.Zero && new IGameInputMapper(mapperPtr).GetFlightStickAxisMappingInfo(element, out mapping);
+    }
 
-    /// <summary>Gets flight stick button mapping.</summary>
-    public static bool TryGetFlightStickButtonMappingInfo(IntPtr mapperPtr, int buttonElement, out Native.GameInputButtonMapping mapping) =>
-        TryGetMapperButton(mapperPtr, MapperSlotFlightStickButton, buttonElement, out mapping);
+    /// <summary>Gets flight stick button mapping. Used by <see cref="Abstractions.InputMapper"/>.</summary>
+    public static bool TryGetFlightStickButtonMappingInfo(IntPtr mapperPtr, int element, out Native.GameInputButtonMapping mapping)
+    {
+        mapping = default;
+        return mapperPtr != IntPtr.Zero && new IGameInputMapper(mapperPtr).GetFlightStickButtonMappingInfo(element, out mapping);
+    }
 
-    /// <summary>Gets racing wheel axis mapping.</summary>
-    public static bool TryGetRacingWheelAxisMappingInfo(IntPtr mapperPtr, int axisElement, out Native.GameInputAxisMapping mapping) =>
-        TryGetMapperAxis(mapperPtr, MapperSlotRacingWheelAxis, axisElement, out mapping);
+    /// <summary>Gets racing wheel axis mapping. Used by <see cref="Abstractions.InputMapper"/>.</summary>
+    public static bool TryGetRacingWheelAxisMappingInfo(IntPtr mapperPtr, int element, out Native.GameInputAxisMapping mapping)
+    {
+        mapping = default;
+        return mapperPtr != IntPtr.Zero && new IGameInputMapper(mapperPtr).GetRacingWheelAxisMappingInfo(element, out mapping);
+    }
 
-    /// <summary>Gets racing wheel button mapping.</summary>
-    public static bool TryGetRacingWheelButtonMappingInfo(IntPtr mapperPtr, int buttonElement, out Native.GameInputButtonMapping mapping) =>
-        TryGetMapperButton(mapperPtr, MapperSlotRacingWheelButton, buttonElement, out mapping);
+    /// <summary>Gets racing wheel button mapping. Used by <see cref="Abstractions.InputMapper"/>.</summary>
+    public static bool TryGetRacingWheelButtonMappingInfo(IntPtr mapperPtr, int element, out Native.GameInputButtonMapping mapping)
+    {
+        mapping = default;
+        return mapperPtr != IntPtr.Zero && new IGameInputMapper(mapperPtr).GetRacingWheelButtonMappingInfo(element, out mapping);
+    }
 
-    /// <summary>Gets arcade stick button mapping.</summary>
-    public static bool TryGetArcadeStickButtonMappingInfo(IntPtr mapperPtr, int buttonElement, out Native.GameInputButtonMapping mapping) =>
-        TryGetMapperButton(mapperPtr, MapperSlotArcadeStickButton, buttonElement, out mapping);
+    /// <summary>Gets arcade stick button mapping. Used by <see cref="Abstractions.InputMapper"/>.</summary>
+    public static bool TryGetArcadeStickButtonMappingInfo(IntPtr mapperPtr, int element, out Native.GameInputButtonMapping mapping)
+    {
+        mapping = default;
+        return mapperPtr != IntPtr.Zero && new IGameInputMapper(mapperPtr).GetArcadeStickButtonMappingInfo(element, out mapping);
+    }
 
     /// <summary>Creates a raw device report. Caller must Marshal.Release the returned pointer when done.</summary>
     public static IntPtr CreateRawDeviceReport(IntPtr devicePtr, uint reportId, int reportKind)
@@ -1295,9 +944,8 @@ internal static partial class GameInputInterop
         if (devicePtr == IntPtr.Zero) return IntPtr.Zero;
         try
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
+            var device = new IGameInputDevice(devicePtr);
             if (device.CreateRawDeviceReport(reportId, reportKind, out IntPtr report) != S_OK || report == IntPtr.Zero) return IntPtr.Zero;
-            Marshal.AddRef(report);
             return report;
         }
         catch { return IntPtr.Zero; }
@@ -1309,7 +957,7 @@ internal static partial class GameInputInterop
         if (devicePtr == IntPtr.Zero || reportPtr == IntPtr.Zero) return false;
         try
         {
-            var device = (IGameInputDevice)Marshal.GetObjectForIUnknown(devicePtr);
+            var device = new IGameInputDevice(devicePtr);
             return device.SendRawDeviceOutput(reportPtr) == S_OK;
         }
         catch { return false; }
@@ -1323,9 +971,8 @@ internal static partial class GameInputInterop
         try
         {
             int hr = gameInput.CreateAggregateDevice(inputKind, out Native.AppLocalDeviceId id);
-            if (hr != S_OK || id.Value == null) return false;
-            deviceIdOut = new byte[Native.AppLocalDeviceId.Size];
-            Array.Copy(id.Value, deviceIdOut, Native.AppLocalDeviceId.Size);
+            if (hr != S_OK) return false;
+            deviceIdOut = id.ToArray();
             return true;
         }
         catch { return false; }
@@ -1340,25 +987,23 @@ internal static partial class GameInputInterop
             return false;
         try
         {
-            var id = Native.AppLocalDeviceId.Create();
-            Array.Copy(deviceIdBytes, 0, id.Value!, 0, Native.AppLocalDeviceId.Size);
+            var id = Native.AppLocalDeviceId.FromBytes(deviceIdBytes);
             return gameInput.DisableAggregateDevice(in id) == S_OK;
         }
         catch { return false; }
     }
 
     /// <summary>Gets the next reading after a reference reading. Caller must release the returned reading.</summary>
-    public static IntPtr GetNextReading(IGameInput gameInput, IntPtr referenceReading, uint inputKind, IntPtr devicePtr)
+    /// <param name="gameInput">IGameInput instance.</param>
+    /// <param name="referenceReading">Reading to start from.</param>
+    /// <param name="inputKind">Input kinds the reading must contain.</param>
+    /// <param name="devicePtr">Device to read, or zero for any device.</param>
+    /// <param name="referenceTooOld">True if the reference is no longer in GameInput's history, so this reference will never have a next reading.</param>
+    public static IntPtr GetNextReading(IGameInput gameInput, IntPtr referenceReading, uint inputKind, IntPtr devicePtr, out bool referenceTooOld)
     {
-        if (gameInput == null) return IntPtr.Zero;
-        try
-        {
-            int hr = gameInput.GetNextReading(referenceReading, inputKind, devicePtr, out IntPtr reading);
-            if (hr != S_OK || reading == IntPtr.Zero) return IntPtr.Zero;
-            Marshal.AddRef(reading);
-            return reading;
-        }
-        catch { return IntPtr.Zero; }
+        int hr = gameInput.GetNextReading(referenceReading, inputKind, devicePtr, out IntPtr reading);
+        referenceTooOld = hr == GameInputNative.GAMEINPUT_E_REFERENCE_READING_TOO_OLD;
+        return hr == S_OK ? reading : IntPtr.Zero;
     }
 
     /// <summary>Gets the previous reading before a reference reading. Caller must release the returned reading.</summary>
@@ -1369,7 +1014,6 @@ internal static partial class GameInputInterop
         {
             int hr = gameInput.GetPreviousReading(referenceReading, inputKind, devicePtr, out IntPtr reading);
             if (hr != S_OK || reading == IntPtr.Zero) return IntPtr.Zero;
-            Marshal.AddRef(reading);
             return reading;
         }
         catch { return IntPtr.Zero; }
@@ -1381,7 +1025,7 @@ internal static partial class GameInputInterop
         if (readingPtr == IntPtr.Zero) return 0;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             return reading.GetTimestamp();
         }
         catch { return 0; }
@@ -1393,7 +1037,7 @@ internal static partial class GameInputInterop
         if (readingPtr == IntPtr.Zero) return 0;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             return reading.GetInputKind();
         }
         catch { return 0; }
@@ -1405,9 +1049,8 @@ internal static partial class GameInputInterop
         if (readingPtr == IntPtr.Zero) return IntPtr.Zero;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             reading.GetDevice(out IntPtr device);
-            if (device != IntPtr.Zero) Marshal.AddRef(device);
             return device;
         }
         catch { return IntPtr.Zero; }
@@ -1419,7 +1062,7 @@ internal static partial class GameInputInterop
         if (readingPtr == IntPtr.Zero) return 0;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             return reading.GetControllerAxisCount();
         }
         catch { return 0; }
@@ -1431,19 +1074,12 @@ internal static partial class GameInputInterop
         if (readingPtr == IntPtr.Zero || buffer == null || buffer.Length == 0) return 0;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             uint count = reading.GetControllerAxisCount();
             if (count == 0) return 0;
             int toCopy = (int)Math.Min(count, (uint)buffer.Length);
-            IntPtr ptr = Marshal.AllocHGlobal(toCopy * sizeof(float));
-            try
-            {
-                uint written = reading.GetControllerAxisState((uint)toCopy, ptr);
-                for (int i = 0; i < written && i < buffer.Length; i++)
-                    buffer[i] = Marshal.PtrToStructure<float>(IntPtr.Add(ptr, i * sizeof(float)));
-                return written;
-            }
-            finally { Marshal.FreeHGlobal(ptr); }
+            fixed (float* ptr = buffer)
+                return Math.Min(reading.GetControllerAxisState((uint)toCopy, (IntPtr)ptr), (uint)toCopy);
         }
         catch { return 0; }
     }
@@ -1454,31 +1090,30 @@ internal static partial class GameInputInterop
         if (readingPtr == IntPtr.Zero) return 0;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             return reading.GetControllerButtonCount();
         }
         catch { return 0; }
     }
 
-    /// <summary>Gets controller button state (uints). Returns number of values written.</summary>
+    /// <summary>Gets controller button state (1 = pressed, 0 = released). Returns number of values written.</summary>
     public static uint GetControllerButtonState(IntPtr readingPtr, uint[] buffer)
     {
         if (readingPtr == IntPtr.Zero || buffer == null || buffer.Length == 0) return 0;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             uint count = reading.GetControllerButtonCount();
             if (count == 0) return 0;
             int toCopy = (int)Math.Min(count, (uint)buffer.Length);
-            IntPtr ptr = Marshal.AllocHGlobal(toCopy * sizeof(uint));
-            try
+            var native = new byte[toCopy];  // C++ bool per button
+            fixed (byte* ptr = native)
             {
-                uint written = reading.GetControllerButtonState((uint)toCopy, ptr);
-                for (int i = 0; i < written && i < buffer.Length; i++)
-                    buffer[i] = (uint)Marshal.ReadInt32(ptr, i * sizeof(uint));
+                uint written = Math.Min(reading.GetControllerButtonState((uint)toCopy, (IntPtr)ptr), (uint)toCopy);
+                for (int i = 0; i < written; i++)
+                    buffer[i] = native[i] != 0 ? 1u : 0u;
                 return written;
             }
-            finally { Marshal.FreeHGlobal(ptr); }
         }
         catch { return 0; }
     }
@@ -1489,7 +1124,7 @@ internal static partial class GameInputInterop
         if (readingPtr == IntPtr.Zero) return 0;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             return reading.GetControllerSwitchCount();
         }
         catch { return 0; }
@@ -1501,54 +1136,35 @@ internal static partial class GameInputInterop
         if (readingPtr == IntPtr.Zero || buffer == null || buffer.Length == 0) return 0;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             uint count = reading.GetControllerSwitchCount();
             if (count == 0) return 0;
             int toCopy = (int)Math.Min(count, (uint)buffer.Length);
-            IntPtr ptr = Marshal.AllocHGlobal(toCopy * sizeof(int));
-            try
-            {
-                uint written = reading.GetControllerSwitchState((uint)toCopy, ptr);
-                for (int i = 0; i < written && i < buffer.Length; i++)
-                    buffer[i] = Marshal.ReadInt32(ptr, i * sizeof(int));
-                return written;
-            }
-            finally { Marshal.FreeHGlobal(ptr); }
+            fixed (int* ptr = buffer)
+                return Math.Min(reading.GetControllerSwitchState((uint)toCopy, (IntPtr)ptr), (uint)toCopy);
         }
         catch { return 0; }
     }
 
-    /// <summary>Gets the raw report pointer for the reading. Do not release; valid only for the lifetime of the reading.</summary>
+    /// <summary>Gets the raw report for the reading. The caller owns the returned pointer and must release it (or wrap it in <see cref="RawDeviceReport"/>).</summary>
     public static bool GetRawReportFromReading(IntPtr readingPtr, out IntPtr reportPtr)
     {
         reportPtr = IntPtr.Zero;
         if (readingPtr == IntPtr.Zero) return false;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
-            return reading.GetRawReport(out reportPtr);
+            var reading = new IGameInputReading(readingPtr);
+            return reading.GetRawReport(out reportPtr) && reportPtr != IntPtr.Zero;
         }
         catch { return false; }
     }
 
-    /// <summary>Gets the current reading for a device and input kind. Caller must call ReleaseReading when done.</summary>
-    public static IntPtr GetCurrentReading(IGameInput gameInput, IntPtr devicePtr, uint inputKind)
-    {
-        if (gameInput == null || devicePtr == IntPtr.Zero)
-            return IntPtr.Zero;
-        try
-        {
-            int hr = gameInput.GetCurrentReading(inputKind, devicePtr, out IntPtr reading);
-            if (hr != S_OK || reading == IntPtr.Zero)
-                return IntPtr.Zero;
-            Marshal.AddRef(reading);
-            return reading;
-        }
-        catch
-        {
-            return IntPtr.Zero;
-        }
-    }
+    /// <summary>Gets the most recent reading of an input kind. Caller must call ReleaseReading when done.</summary>
+    /// <param name="gameInput">IGameInput instance.</param>
+    /// <param name="devicePtr">Device to read, or zero for any device.</param>
+    /// <param name="inputKind">Input kinds the reading must contain.</param>
+    public static IntPtr GetCurrentReading(IGameInput gameInput, IntPtr devicePtr, uint inputKind) =>
+        gameInput.GetCurrentReading(inputKind, devicePtr, out IntPtr reading) == S_OK ? reading : IntPtr.Zero;
 
     /// <summary>Releases a reading pointer from GetCurrentReading.</summary>
     public static void ReleaseReading(IntPtr readingPtr)
@@ -1565,7 +1181,7 @@ internal static partial class GameInputInterop
             return false;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             return reading.GetGamepadState(out state);
         }
         catch
@@ -1582,7 +1198,7 @@ internal static partial class GameInputInterop
             return false;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             return reading.GetMouseState(out state);
         }
         catch
@@ -1598,7 +1214,7 @@ internal static partial class GameInputInterop
             return 0;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             return reading.GetKeyCount();
         }
         catch
@@ -1614,23 +1230,12 @@ internal static partial class GameInputInterop
             return 0;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             uint count = reading.GetKeyCount();
             if (count == 0)
                 return 0;
-            int bytes = buffer.Length * Marshal.SizeOf<Native.GameInputKeyState>();
-            IntPtr ptr = Marshal.AllocHGlobal(bytes);
-            try
-            {
-                uint written = reading.GetKeyState((uint)buffer.Length, ptr);
-                for (int i = 0; i < written && i < buffer.Length; i++)
-                    buffer[i] = Marshal.PtrToStructure<Native.GameInputKeyState>(IntPtr.Add(ptr, i * Marshal.SizeOf<Native.GameInputKeyState>()));
-                return written;
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(ptr);
-            }
+            fixed (Native.GameInputKeyState* ptr = buffer)
+                return Math.Min(reading.GetKeyState((uint)buffer.Length, (IntPtr)ptr), (uint)buffer.Length);
         }
         catch
         {
@@ -1645,7 +1250,7 @@ internal static partial class GameInputInterop
         if (readingPtr == IntPtr.Zero) return false;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             return reading.GetSensorsState(out state);
         }
         catch { return false; }
@@ -1658,7 +1263,7 @@ internal static partial class GameInputInterop
         if (readingPtr == IntPtr.Zero) return false;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             return reading.GetArcadeStickState(out state);
         }
         catch { return false; }
@@ -1671,7 +1276,7 @@ internal static partial class GameInputInterop
         if (readingPtr == IntPtr.Zero) return false;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             return reading.GetFlightStickState(out state);
         }
         catch { return false; }
@@ -1684,7 +1289,7 @@ internal static partial class GameInputInterop
         if (readingPtr == IntPtr.Zero) return false;
         try
         {
-            var reading = (Native.IGameInputReading)Marshal.GetObjectForIUnknown(readingPtr);
+            var reading = new IGameInputReading(readingPtr);
             return reading.GetRacingWheelState(out state);
         }
         catch { return false; }

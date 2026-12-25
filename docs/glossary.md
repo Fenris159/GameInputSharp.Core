@@ -18,19 +18,19 @@ Short definitions of terms used in the GameInputSharp.Core documentation and API
 
 **GameInputManager** — The main entry point in this wrapper. Creates and owns the native GameInput instance; provides `GetDevices()`, polling APIs, callbacks, and haptics. Implements `IDisposable`; dispose when done.
 
-**GCHandle** — .NET handle used to pass managed state to native callbacks. The wrapper uses it so native code can invoke managed callback queues. Callbacks are unregistered before the handle is freed on `Dispose`.
+**GameInputRedist** — Microsoft’s redistributable GameInput runtime (`GameInputRedist.dll`, installed by `GameInputRedist.msi`). It is newer than the GameInput.dll that ships with Windows.
 
 ---
 
 ## D–H
 
-**DeviceCallback** — Event on `GameInputManager` raised when a device connects or disconnects. Subscribe and call `DispatchCallbacks` each frame to receive events without re-enumerating.
+**DeviceCallback** — Event on `GameInputManager` raised when a device connects or disconnects. Subscribe and call `DispatchCallbacks` each frame, then call `GetDevices()` again after a change.
 
 **DirectInput escape** — A way to send custom commands to a device (e.g. vendor-specific). Wrapper exposes `DirectInputEscape(bufferIn, bufferOut)` with size limits (see [Security](SECURITY.md)).
 
-**Force feedback** — Effects that drive motors on the device (rumble, constant force, periodic waves, spring/friction/damper). Exposed via `GameInputDevice.Haptics` (simple rumble) and `AdvancedHaptics` / `CreateForceFeedbackEffect` (full effect kinds).
+**Force feedback** — Effects that drive motors on the device (rumble, constant force, periodic waves, spring/friction/damper). Exposed via `GamepadDevice.Haptics` (simple rumble) and `AdvancedHaptics` / `CreateForceFeedbackEffect` (full effect kinds).
 
-**Focus policy** — Controls whether the app receives input when in background. Set with `SetFocusPolicy(GameInputFocusPolicy.Default | Background | Exclusive)`.
+**Focus policy** — Controls whether the app receives input when in background. Set with `SetFocusPolicy`, e.g. `SetFocusPolicy(GameInputFocusPolicy.Background)`.
 
 **Haptic location** — A motor or actuator on the device. Up to 8 per device (`HapticLocation.LeftLowFrequency`, `RightHighFrequency`, `Location2`–`Location7`). Used with `PlayHapticWaveform` and advanced effects.
 
@@ -52,7 +52,7 @@ Short definitions of terms used in the GameInputSharp.Core documentation and API
 
 ## S–Z
 
-**System32-only load** — Option to load GameInput.dll only from `Environment.SystemDirectory`, not from the app directory or search path. Use `new GameInputManager(logger, loadOnlyFromSystem32: true)` for stricter security.
+**System32-only load** — Option to load GameInput.dll only from `Environment.SystemDirectory`, not from the redistributable’s install folder, the app directory or the search path. Use `new GameInputManager(logger, loadOnlyFromSystem32: true)` for stricter security.
 
 **Thread safety** — The manager is **not** thread-safe. Use from a single thread (e.g. game loop) or synchronize externally. Call `DispatchCallbacks` only from one thread.
 

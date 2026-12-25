@@ -19,31 +19,68 @@ Used for: `GetCurrentReading` / state APIs, `RegisterReadingCallback`, `CreateAg
 | FlightStick | 0x00020000 | Flight stick |
 | Gamepad | 0x00040000 | Gamepad |
 | RacingWheel | 0x00080000 | Racing wheel |
-| UiNavigation | 0x01000000 | UI navigation |
+| RawDeviceReport | 0x00000001 | Raw device reports |
+| ControllerAxis | 0x00000002 | Generic controller axes |
+| ControllerButton | 0x00000004 | Generic controller buttons |
+| ControllerSwitch | 0x00000008 | Generic controller switches |
+| UiNavigation | 0x01000000 | Not part of the v3 API; some runtimes still report it in `DeviceInfo.SupportedInput` |
 
 ---
 
 ## Focus policy (`GameInputFocusPolicy`)
 
-Pass to `GameInputManager.SetFocusPolicy(uint)` to control whether the app receives input when in background.
+Pass to `GameInputManager.SetFocusPolicy(uint)`. Values are flags; combine with bitwise OR.
 
 | Constant | Value | Description |
 |----------|-------|--------------|
-| Default | 0 | Normal focus behavior |
-| Background | 1 | Receive input in background |
-| Exclusive | 2 | Exclusive focus |
+| Default | 0x00000000 | Receive input only while in the foreground |
+| Exclusive | 0x00000002 | While in the foreground, stop other processes from receiving input |
+| ExclusiveForegroundGuideButton | 0x00000008 | While in the foreground, stop other processes from receiving the Guide button |
+| ExclusiveForegroundShareButton | 0x00000020 | While in the foreground, stop other processes from receiving the Share button |
+| Background | 0x00000040 | Receive input while in the background |
+| EnableBackgroundGuideButton | 0x00000080 | Receive the Guide button while in the background |
+| EnableBackgroundShareButton | 0x00000100 | Receive the Share button while in the background |
+
+---
+
+## System buttons (`GameInputSystemButtons`)
+
+Used for the filter of `RegisterSystemButtonCallback` and in `SystemButtonEventArgs`.
+
+| Constant | Value | Description |
+|----------|-------|--------------|
+| None | 0 | No button |
+| Guide | 0x00000001 | Guide (Xbox) button |
+| Share | 0x00000002 | Share button |
+
+---
+
+## Mouse (`GameInputMouseButtons`, `GameInputMousePositions`)
+
+Flags in `MouseState.Buttons` and `MouseState.Positions`.
+
+| Button | Value | | Position | Value |
+|--------|-------|-|----------|-------|
+| Left | 0x01 | | Absolute | 0x01 |
+| Right | 0x02 | | Relative | 0x02 |
+| Middle | 0x04 | | | |
+| Button4 | 0x08 | | | |
+| Button5 | 0x10 | | | |
+| WheelTiltLeft | 0x20 | | | |
+| WheelTiltRight | 0x40 | | | |
 
 ---
 
 ## Device status (`GameInputDeviceStatus`)
 
-Returned by `GetDeviceStatus()` and in `DeviceCallbackEventArgs.CurrentStatus` / `PreviousStatus`. Use when filtering device callbacks or checking connection.
+Returned by `GetDeviceStatus()` and in `DeviceCallbackEventArgs.CurrentStatus` / `PreviousStatus`. `DeviceCallback` is raised only when `Connected` changes.
 
 | Constant | Value | Description |
 |----------|-------|--------------|
 | NoStatus | 0x00000000 | No status / disconnected |
 | Connected | 0x00000001 | Device is connected |
-| AnyStatus | 0xFFFFFFFF | Match any status (e.g. callback registration filter) |
+| HapticInfoReady | 0x00200000 | Haptic info is available from `GamepadDevice.GetHapticInfo()` |
+| AnyStatus | 0xFFFFFFFF | All flags |
 
 Example:
 
@@ -61,7 +98,7 @@ if ((args.CurrentStatus & GameInputDeviceStatus.Connected) != 0)
 ## Force feedback
 
 - **Effect kinds:** `GameInputSharp.Haptics.ForceFeedbackEffectKind` (Constant, Ramp, SineWave, SquareWave, TriangleWave, SawtoothUpWave, SawtoothDownWave, Spring, Friction, Damper, Inertia).
-- **Params and envelope:** `ForceFeedbackEnvelope`, `ForceFeedbackConstantParams`, etc. in `GameInputSharp.Haptics`. Envelope durations are in **100-nanosecond units** (1 µs = 10 units).
+- **Params and envelope:** `ForceFeedbackEnvelope`, `ForceFeedbackConstantParams`, etc. in `GameInputSharp.Haptics`. Envelope durations are in **microseconds**.
 - **Usage:** See [USAGE.md](USAGE.md) — “All force feedback effect kinds (full complexity)”.
 
 ---

@@ -10,14 +10,14 @@ This guide is for **game developers and PC application developers** using GameIn
 
    ```xml
    <ItemGroup>
-     <PackageReference Include="GameInputSharp.Core" Version="1.0.1" />
+     <PackageReference Include="GameInputSharp.Core" Version="2.0.0" />
      <PackageReference Include="Microsoft.GameInput" Version="3.4.218" />
    </ItemGroup>
    ```
 
-2. **Target .NET 8+** and **Windows** for full support (e.g. `net8.0-windows`). The library builds on other targets but returns no devices when not running on Windows.
+2. **Target .NET 8 or later** and **Windows** (e.g. `net10.0-windows`). Version 2.0 is the last one that supports .NET 8 and .NET 9; later versions need .NET 10 or newer. The library also loads on other systems, but returns no devices there.
 
-3. **GameInput runtime:** [GameInput.dll](https://learn.microsoft.com/en-us/gaming/gdk/) (or GameInputRedist.dll) must be available on the machine. If it is missing, `GetDevices()` returns an empty list and does not throw.
+3. **GameInput runtime 3.0 or later** must be on the machine. Install the redistributable with your application (`GameInputRedist.msi` from the Microsoft.GameInput package, or `winget install Microsoft.GameInput`); the GameInput.dll that ships with Windows can be too old. If no usable runtime is found, `GetDevices()` returns an empty list and does not throw. See [DISTRIBUTION.md](DISTRIBUTION.md).
 
 ---
 
@@ -46,7 +46,19 @@ foreach (var device in devices)
 }
 ```
 
-Device references hold native handles. **You own them:** dispose each device when done, or scope use to the manager’s lifetime. Each call to `GetDevices()` returns new wrapper instances; if you call it multiple times, prefer one list and reuse it, or dispose previous devices before enumerating again to avoid mixing identities (use `DeviceId` to correlate if needed).
+**The first call takes about one second.** GameInput needs that long to discover the devices, and the wrapper waits for it. A device can still appear later, for example a wireless controller that is waking up, so subscribe to `DeviceCallback` as well. Make the first call while loading, or on a background thread in a desktop application. Later calls return immediately and include devices that were connected in the meantime.
+
+**You own the devices:** each call returns new wrapper instances that hold a native reference, so dispose them when done. Do not call `GetDevices()` every frame. Call it once, keep the devices you need, and call it again when `DeviceCallback` reports a change (see [Device connect/disconnect callbacks](#device-connectdisconnect-callbacks)). Use `DeviceId` to match devices between calls.
+
+One physical device can appear as several devices: many gaming mice also contain a keyboard, for example.
+
+| Class | Devices |
+|-------|---------|
+| `GamepadDevice` | Gamepads, arcade sticks, flight sticks, racing wheels, other controllers, and motion sensors. Check `GetDeviceInfo().SupportedInput` against `GameInputKinds` to tell them apart. |
+| `KeyboardDevice` | Keyboards |
+| `MouseDevice` | Mice |
+
+All three derive from `InputDevice`, which holds the members they share.
 
 ---
 
@@ -98,14 +110,23 @@ MouseState? state = manager.GetCurrentMouseState(mouse);
 if (state == null)
     return;
 
-uint buttons = state.Value.Buttons;
-long relX = state.Value.PositionX;
-long relY = state.Value.PositionY;
-long absX = state.Value.AbsolutePositionX;
-long absY = state.Value.AbsolutePositionY;
-long wheelX = state.Value.WheelX;
-long wheelY = state.Value.WheelY;
+bool left = (state.Value.Buttons & (uint)GameInputMouseButtons.Left) != 0;
+
+// Movement and wheel values add up over time: subtract the previous frame's values to get this frame's movement.
+long moveX = state.Value.PositionX - previous.PositionX;
+long moveY = state.Value.PositionY - previous.PositionY;
+long wheel = state.Value.WheelY - previous.WheelY;
+previous = state.Value;
+
+// Absolute position, if this device reports one
+if ((state.Value.Positions & (uint)GameInputMousePositions.Absolute) != 0)
+{
+    long absX = state.Value.AbsolutePositionX;
+    long absY = state.Value.AbsolutePositionY;
+}
 ```
+
+`previous` is a `MouseState` field that you keep between frames; initialize it with the first reading.
 
 ---
 
@@ -135,6 +156,29 @@ foreach (KeyState key in keys)
 
 ---
 
+## Polling other controllers
+
+A controller that is not a gamepad (`GetCurrentGamepadState` returns null) still reports numbered axes, buttons and switches. Read them with `GetCurrentReading`:
+
+```csharp
+using GameInputReadingHandle? reading = manager.GetCurrentReading(controller, GameInputKinds.Controller);
+if (reading != null)
+{
+    var axes = new float[manager.GetControllerAxisCount(reading)];
+    manager.GetControllerAxisState(reading, axes);
+
+    var buttons = new uint[manager.GetControllerButtonCount(reading)];   // 1 = pressed
+    manager.GetControllerButtonState(reading, buttons);
+
+    var switches = new int[manager.GetControllerSwitchCount(reading)];   // GameInputSwitchPosition
+    manager.GetControllerSwitchState(reading, switches);
+}
+```
+
+For dedicated arcade sticks, flight sticks and racing wheels, use the typed methods under [Additional input kinds](#additional-input-kinds-and-apis-full-surface).
+
+---
+
 ## Basic haptics (rumble)
 
 Simple left/right rumble on a gamepad. Values are 0–1; 0 stops the motor.
@@ -146,6 +190,9 @@ if (gamepad == null)
 
 gamepad.Haptics.SetVibration(0.5f, 0.5f);   // left (low-freq), right (high-freq)
 gamepad.Haptics.SetVibration(0f, 0f);       // stop
+
+// Controllers with trigger motors: left, right, left trigger, right trigger
+gamepad.Haptics.SetVibration(0.5f, 0.5f, 0.2f, 0.2f);
 ```
 
 ---
@@ -153,6 +200,8 @@ gamepad.Haptics.SetVibration(0f, 0f);       // stop
 ## Advanced haptics (waveforms, multiple motors)
 
 Use `AdvancedHaptics` for per-motor effects and optional waveform data (duration + intensity). Each device supports up to 8 haptic locations (`HapticLocation`).
+
+**This section needs a device with force feedback motors** (typically racing wheels and flight sticks): check `gamepad.GetDeviceInfo().ForceFeedbackMotorCount`. Xbox-style gamepads usually report none; use `Haptics.SetVibration` for them.
 
 ```csharp
 using GameInputSharp.Haptics;
@@ -213,23 +262,23 @@ The wrapper exposes **all 11 effect kinds** from the GameInput API: **Constant**
 - **Periodic (sine, square, triangle, sawtooth):** `(motorIndex, ForceFeedbackEffectKind.SineWave|...|SawtoothDownWave, in ForceFeedbackPeriodicParams)` — set `Frequency`, `Phase`, `Bias`.
 - **Condition (spring, friction, damper, inertia):** `(motorIndex, ForceFeedbackEffectKind.Spring|Friction|Damper|Inertia, in ForceFeedbackConditionParams)` — set `PositiveCoefficient`, `NegativeCoefficient`, `DeadZone`, `Bias`. Common for racing wheels and flight sticks.
 
-Envelope durations are in **100-nanosecond units** (1 µs = 10 units). See `ForceFeedbackParams.cs` and `ForceFeedbackEffectKind` for all struct fields.
+Envelope durations are in **microseconds**. See `ForceFeedbackParams.cs` and `ForceFeedbackEffectKind` for all struct fields.
 
 ---
 
 ## Device connect/disconnect callbacks
 
-Subscribe to `DeviceCallback` and call `DispatchCallbacks` from your game loop so connect/disconnect events are processed without re-enumerating.
+Subscribe to `DeviceCallback` and call `DispatchCallbacks` from your game loop. The devices that are already connected are reported first. When the event is raised, `GetDevices()` already reflects the change.
 
 ```csharp
 using var manager = new GameInputManager();
 
 manager.DeviceCallback += (sender, args) =>
 {
-    // args.DeviceId matches IInputDevice.DeviceId — correlate with your wrappers without re-enumerating
-    // args.Timestamp, args.CurrentStatus, args.PreviousStatus (e.g. GameInputDeviceConnected 0x1)
-    bool connected = (args.CurrentStatus & 0x1) != 0;
+    // args.DeviceId matches IInputDevice.DeviceId
+    bool connected = (args.CurrentStatus & GameInputDeviceStatus.Connected) != 0;
     Console.WriteLine($"Device {args.DeviceId}: Connected={connected}");
+    devicesChanged = true;  // call GetDevices() again from your game loop
 };
 
 // In your game loop (e.g. every frame):
@@ -262,8 +311,11 @@ IInputDevice? dev2 = manager.FindDeviceFromPlatformString(@"\\?\USB#VID_045E&PID
 
 ```csharp
 using GameInputSharp.Abstractions;
-manager.SetFocusPolicy(GameInputFocusPolicy.Exclusive);  // or Default, Background
+// By default the application gets input only while it is in the foreground.
+manager.SetFocusPolicy(GameInputFocusPolicy.Background);
 ```
+
+The policies are flags; see [API_REFERENCE.md](API_REFERENCE.md).
 
 **Sensors (motion), arcade stick, flight stick, racing wheel**
 
@@ -297,7 +349,24 @@ if (manager.CreateAggregateDevice(GameInputKinds.Gamepad, out byte[] aggregateId
 }
 ```
 
-**GetNextReading / GetPreviousReading** are available on `GameInputInterop` for history/replay; you obtain a reading pointer, call `GetReadingTimestamp` / `GetReadingInputKind`, get state via `GetGamepadStateFromReading` etc., and must call `ReleaseReading` when done.
+**Reading every change since the last frame**
+
+Polling returns only the newest state. To see every change in between (a very short key press, for example), walk through the history with `GetNextReading`:
+
+```csharp
+// Once: the starting point
+GameInputReadingHandle? last = manager.GetCurrentReading(mouse, GameInputKinds.Mouse);
+
+// Each frame:
+while (last != null && manager.GetNextReading(last, mouse, GameInputKinds.Mouse) is { } next)
+{
+    last.Dispose();
+    last = next;
+    MouseState? state = manager.GetMouseStateFromReading(next);
+}
+```
+
+GameInput keeps only a short history. If `last` is no longer in it, `GetNextReading` continues with the newest reading. `GetPreviousReading` walks in the other direction. Dispose every reading.
 
 ---
 
@@ -315,7 +384,7 @@ manager.ReadingCallback += (sender, args) =>
         if (state.HasValue)
             ; // use state.Value.Buttons, .LeftTrigger, etc.
         // Or: GetMouseStateFromReading, GetKeyboardStateFromReading, GetSensorsStateFromReading, etc.
-        // args.HasOverrunOccurred indicates if some readings were skipped.
+        // args.HasOverrunOccurred: more than 1024 readings arrived since the last dispatch, and the oldest were dropped.
     }
 };
 manager.RegisterReadingCallback(gamepad, GameInputKinds.Gamepad);
@@ -325,10 +394,13 @@ manager.RegisterReadingCallback(gamepad, GameInputKinds.Gamepad);
 **System button (e.g. Xbox guide)** and **keyboard layout change**:
 
 ```csharp
-manager.SystemButtonPressed += (s, e) => { /* guide button pressed */ };
-manager.RegisterSystemButtonCallback(gamepad, buttonFilter: 0); // 0 = all
+manager.SystemButtonPressed += (s, e) =>
+{
+    bool guide = (e.CurrentButtons & GameInputSystemButtons.Guide) != 0;  // raised on press, not on release
+};
+manager.RegisterSystemButtonCallback(gamepad, buttonFilter: 0); // 0 = Guide and Share
 
-manager.KeyboardLayoutChanged += (s, e) => { /* layout changed */ };
+manager.KeyboardLayoutChanged += (s, e) => { /* e.CurrentLayout, e.PreviousLayout */ };
 manager.RegisterKeyboardLayoutCallback(keyboard);
 ```
 
@@ -339,9 +411,9 @@ Register overloads can return a callback token so you can stop or unregister lat
 ```csharp
 if (manager.RegisterReadingCallback(gamepad, GameInputKinds.Gamepad, out ulong readingToken))
 {
-    // Later: stop without waiting for in-flight callbacks (e.g. on shutdown)
+    // Later: stop without waiting for in-flight callbacks; events that are already queued are still raised
     manager.StopCallback(readingToken);
-    // Or wait for completion: manager.UnregisterCallback(readingToken);
+    // Or wait for completion and discard queued events: manager.UnregisterCallback(readingToken);
 }
 manager.RegisterSystemButtonCallback(gamepad, 0, out ulong systemToken);
 manager.RegisterKeyboardLayoutCallback(keyboard, out ulong layoutToken);
@@ -354,16 +426,18 @@ manager.RegisterKeyboardLayoutCallback(keyboard, out ulong layoutToken);
 **Dispatcher wait handle** — block a thread on the dispatcher instead of polling `DispatchCallbacks`:
 
 ```csharp
-using (var waitHandle = manager.CreateDispatcherWaitHandle())
+// On the thread that owns the manager:
+using DispatcherWaitHandle? waitHandle = manager.CreateDispatcherWaitHandle();
+while (waitHandle != null && running)
 {
-    if (waitHandle != null)
-    {
-        // e.g. on a background thread: when signalled, run the dispatcher
-        waitHandle.SafeWaitHandle.WaitOne();
-        manager.DispatchCallbacks(1000);
-    }
+    while (manager.DispatchCallbacks()) { }  // true: the quota ran out, but more callbacks are waiting
+    waitHandle.WaitHandle.WaitOne(100);      // or WaitHandle.WaitAny with your own stop event
 }
 ```
+
+Dispatch first and wait afterwards, because the first `DispatchCallbacks` is what registers for `DeviceCallback`.
+
+While a wait handle exists, GameInput delivers callbacks only during `DispatchCallbacks`, so `GetDevices()` does not see new devices until you call it. This applies to every `GameInputManager` in the process; a call on any of them delivers the callbacks for all. The wait handle is disposed with its manager at the latest.
 
 **Typed state and device/raw report from a reading**
 
@@ -375,8 +449,9 @@ manager.ReadingCallback += (s, args) =>
     using (args.Reading)
     {
         GamepadState? state = manager.GetGamepadStateFromReading(args.Reading);
-        // Or: IntPtr devicePtr = manager.GetDeviceFromReading(args.Reading); (caller must release)
-        // Or: manager.GetRawReportFromReading(args.Reading, out IntPtr reportPtr); (valid only for reading lifetime)
+        // Or: IntPtr devicePtr = manager.GetDeviceFromReading(args.Reading);  // you own the reference: Marshal.Release
+        // Or: if (manager.GetRawReportFromReading(args.Reading, out IntPtr reportPtr))
+        //         using (var report = new RawDeviceReport(reportPtr)) { ... }  // releases it for you
     }
 };
 ```
@@ -488,22 +563,25 @@ using var manager = new GameInputManager(logger);
 using (var manager = new GameInputManager())
 {
     var devices = manager.GetDevices();
-    // ... use devices; manager.Dispose() releases native refs
+    // ... use devices
+    foreach (var device in devices) device.Dispose();
 }
 ```
+
+GameInput shuts down when the last manager in the process is disposed. After that, devices report `IsConnected == false` and return no data. Disposing them at that point is still safe.
 
 ### Thread safety and callback rules
 
 - **Not thread-safe:** Use the manager from a **single thread** (e.g. game loop) or synchronize access externally. Call `DispatchCallbacks` only from that thread.
-- **Do not call `Dispose()` from inside a callback:** Do not dispose the manager (or devices) from a `DeviceCallback` or `ReadingCallback` handler. Unregister or shut down on your main loop instead.
+- **Do not call `Dispose()` from inside a callback:** Do not dispose the manager (or devices) from a handler of any `GameInputManager` event. Unregister or shut down on your main loop instead.
 - **Do not call `UnregisterCallback` from inside that same callback:** The native API does not allow unregistering a callback from within its own handler. Stop or unregister from your main loop after the callback returns.
 - **Device ownership:** You own device wrappers returned from `GetDevices()`. Dispose them when done, or scope use to the manager’s lifetime. Each call to `GetDevices()` returns **new** wrapper instances; use `DeviceId` to correlate or call `TryGetDeviceByDeviceId(deviceId)` to retrieve a device by ID.
-- **Return values:** Check return values where provided (e.g. `SendRawDeviceOutput` returns `bool`). Use `GameInputManager(logger)` when debugging to see when interop fails (e.g. device disconnected).
+- **Return values:** Check return values where provided (e.g. `SendRawDeviceOutput` returns `bool`). Use `GameInputManager(logger)` when debugging to see why initialization or a callback registration failed.
 
 ### Security and safety
 
-- **Callback lifetime:** On `Dispose()`, the wrapper unregisters all callbacks and then frees the context handles. Do not call `Dispose` or `UnregisterCallback` from inside a callback handler.
-- **DLL loading:** By default, the GameInput DLL is loaded from System32 first, then the application directory, then the default search path. For maximum security (e.g. to reduce DLL hijacking risk), create the manager with **load-only-from-System32**: `new GameInputManager(logger, loadOnlyFromSystem32: true)`. The DLL is then loaded only from System32; if it is not there, init fails and `GetDevices()` returns an empty list. See [SECURITY.md](SECURITY.md).
+- **Callback lifetime:** On `Dispose()`, the wrapper unregisters all callbacks and then releases GameInput. A callback that is still running at that moment is ignored. Do not call `Dispose` or `UnregisterCallback` from inside a callback handler.
+- **DLL loading:** By default, the wrapper uses the newest runtime from several folders, including the application folder; see [DISTRIBUTION.md](DISTRIBUTION.md#where-the-wrapper-looks-for-the-runtime). For maximum security (e.g. to reduce DLL hijacking risk), create the manager with **load-only-from-System32**: `new GameInputManager(logger, loadOnlyFromSystem32: true)`. The DLL is then loaded only from System32, also by the load diagnostics; if it is not there, init fails and `GetDevices()` returns an empty list. See [SECURITY.md](SECURITY.md).
 
 ---
 

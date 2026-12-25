@@ -6,44 +6,43 @@ GameInputSharp.Core is a plain .NET library with no engine-specific code.
 
 ## Repository and build output
 
-Open and build from **this repository root** (the folder that contains `GameInputSharp.Core.sln`). All build artifacts (`bin`, `obj`) and `dotnet pack` output are written under that folder. If you moved the project from another path, remove or rename the old folder so tooling and builds use only this copy. This repo has its own `.git` so Source Link and Git use this directory as the root. You can use it from any C# environment that can load a .NET 8+ assembly and run on Windows.
+Open and build from **this repository root** (the folder that contains `GameInputSharp.Core.sln`). All build artifacts (`bin`, `obj`) and `dotnet pack` output are written under that folder. If you moved the project from another path, remove or rename the old folder so tooling and builds use only this copy. This repo has its own `.git` so Source Link and Git use this directory as the root. You can use it from any C# environment that can load a .NET 8 assembly and runs on Windows.
 
 ---
 
 ## Unity
 
-- **Target:** .NET Standard 2.1 or .NET 8 (Unity 6+). Prefer .NET 8 when possible.
-- **How:** Reference **GameInputSharp.Core** (the library output, e.g. `GameInputSharp.Core.dll`) in `Assets/Plugins` (or the project output). Add the Microsoft.GameInput NuGet (e.g. NuGetForUnity). Ensure the GameInput runtime is available on Windows.
-- **Shim:** See `samples/GameInputSharp.Samples.Unity/README.md` for a minimal integration pattern and optional Input System override notes.
+**Current Unity releases cannot load this library.** Their players run C# on Mono or IL2CPP and support assemblies up to .NET Standard 2.1; GameInputSharp.Core needs .NET 8 or later. Unity has announced a CoreCLR-based player with .NET 10 for Unity 6.8. This library has not been tested with it. See `samples/GameInputSharp.Samples.Unity/README.md` for a script to start from.
 
 ---
 
 ## MonoGame
 
-- **Target:** net8.0-windows (or net6.0-windows). Use the Windows DX or Desktop project type.
-- **How:** Add a project reference to **GameInputSharp.Core**. In `Game.Initialize()` create a `GameInputManager`; in `Update()` call `GetDevices()` and use `GamepadDevice.Haptics` for rumble.
-- **Sample:** `samples/GameInputSharp.Samples.MonoGame` shows a minimal game loop with GameInputSharp.
+- **Target:** `net8.0-windows` or later, with the WindowsDX project type.
+- **How:** Create a `GameInputManager` in `Game.Initialize()`, get the devices once, and poll them in `Update()`.
+- **Sample:** `samples/GameInputSharp.Samples.MonoGame`.
 
 ---
 
 ## Godot C\#
 
-- **Target:** .NET 8 (Godot 4.2+). Use a Windows export.
-- **How:** Reference **GameInputSharp.Core** from your Godot C# project. Call from `_Process` or `_Input` as needed. No special shim; use the same APIs as in the console sample. Ensure the GameInput runtime is present on the Windows build.
+- **Target:** `net8.0` (the default of many Godot 4 versions) or later. Use a Windows export.
+- **How:** Reference **GameInputSharp.Core** from your Godot C# project. Create the manager in `_Ready` and poll in `_Process`.
 
 ---
 
 ## Stride
 
-- **Target:** .NET 8. Stride scripts run on the same CLR; reference GameInputSharp and use from a sync or script component.
-- **How:** Add **GameInputSharp.Core** as a reference, create `GameInputManager` in script start, poll in update. Rumble via `GamepadDevice.Haptics.SetVibration`. Windows-only.
+- **Target:** A Stride version that runs on .NET 8 or later. Stride 4.3 runs on .NET 10.
+- **How:** Reference **GameInputSharp.Core**, create the `GameInputManager` in a script’s `Start` and poll in `Update`.
 
 ---
 
 ## WPF / WinUI desktop
 
-- **Target:** net8.0-windows (or net9.0), WPF/WinUI app.
-- **How:** Add a reference to **GameInputSharp.Core**. Use `GameInputManager` and `GetDevices()` from the UI thread or a background thread; marshal results to the UI as needed. For rumble, use `GamepadDevice.Haptics`. No extra shim required.
+- **Target:** `net8.0-windows` or later.
+- **How:** Reference **GameInputSharp.Core**. The first `GetDevices()` call takes about one second, so run it on a background thread. The manager is not thread-safe: never use it from two threads at the same time.
+- **Sample:** `samples/GameInputSharp.Samples.Wpf`.
 
 ---
 
@@ -51,7 +50,7 @@ Open and build from **this repository root** (the folder that contains `GameInpu
 
 | Environment | Reference GameInputSharp.Core | Sample | Documentation |
 |-------------|------------------------------|--------|----------------|
-| Unity       | DLL in Plugins or project    | `samples/GameInputSharp.Samples.Unity` | [Samples — Unity](samples/unity.md) |
+| Unity       | Not possible in current releases | `samples/GameInputSharp.Samples.Unity` | [Samples — Unity](samples/unity.md) |
 | MonoGame    | Project reference             | `samples/GameInputSharp.Samples.MonoGame` | [Samples — MonoGame](samples/monogame.md) |
 | Godot C#    | Project reference             | `samples/GameInputSharp.Samples.Godot` | [Samples — Godot](samples/godot.md) |
 | Stride      | Project reference             | `samples/GameInputSharp.Samples.Stride` | [Samples — Stride](samples/stride.md) |
@@ -63,4 +62,4 @@ All require **Windows** and the **GameInput runtime** (gameinput.dll / GameInput
 
 ## Controllers and connection
 
-- **Xbox Elite / wireless adapter:** Some Xbox controllers connected via the **Xbox Wireless Adapter** are exposed to Windows as XInput or through the Xbox Accessories stack; the **GameInput** API may not enumerate them on all Windows/driver configurations. If the Console sample shows **Init: OK, Raw devices: 0**, the runtime is fine but no devices are being reported by GameInput. Try connecting the same controller over **USB** to see if it appears; if it does, the wireless adapter path may not be wired into GameInput on your system. The Xbox Accessories app can still see the device via a different API.
+- **Xbox Elite / wireless adapter:** Some Xbox controllers connected via the **Xbox Wireless Adapter** are exposed to Windows as XInput or through the Xbox Accessories stack; the **GameInput** API may not enumerate them on all Windows/driver configurations. If the Console sample shows **Init: OK, Raw devices: 0**, the runtime is fine but no devices are being reported by GameInput. Update to the newest GameInput redistributable first. Then try connecting the same controller over **USB** to see if it appears; if it does, the wireless adapter path may not be wired into GameInput on your system. The Xbox Accessories app can still see the device via a different API.

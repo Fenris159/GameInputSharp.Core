@@ -11,8 +11,11 @@ namespace GameInputSharp.Samples.MonoGame;
 
 public class GameInputMonoGameSample : Game
 {
+    private readonly List<GamepadDevice> _gamepads = new();
     private GameInputManager? _gameInputManager;
     private GraphicsDeviceManager? _graphics;
+    private bool _devicesChanged;
+    private bool _aPressed;
 
     public GameInputMonoGameSample()
     {
@@ -24,22 +27,50 @@ public class GameInputMonoGameSample : Game
     protected override void Initialize()
     {
         _gameInputManager = new GameInputManager();
+        _gameInputManager.DeviceCallback += (_, _) => _devicesChanged = true;
+        RefreshGamepads();  // the first call waits until GameInput has found the devices (about a second)
         base.Initialize();
+    }
+
+    private void RefreshGamepads()
+    {
+        ReleaseGamepads();
+        foreach (var device in _gameInputManager!.GetDevices())
+        {
+            if (device is GamepadDevice gamepad)
+                _gamepads.Add(gamepad);
+            else
+                device.Dispose();
+        }
+    }
+
+    private void ReleaseGamepads()
+    {
+        foreach (var gamepad in _gamepads) gamepad.Dispose();
+        _gamepads.Clear();
     }
 
     protected override void Update(GameTime gameTime)
     {
-        // Poll GameInput devices once per frame (alternative to MonoGame's GamePad class)
         if (_gameInputManager != null)
         {
-            var devices = _gameInputManager.GetDevices();
-            foreach (var d in devices)
+            // Raises DeviceCallback. Look for devices again only when something was connected or disconnected.
+            _gameInputManager.DispatchCallbacks();
+            if (_devicesChanged)
             {
-                if (d is GamepadDevice gamepad && gamepad.IsConnected)
-                {
-                    // Example: trigger rumble on A button (would need GetCurrentReading for real input)
-                    // gamepad.Haptics.SetVibration(0.5f, 0.5f);
-                }
+                _devicesChanged = false;
+                RefreshGamepads();
+            }
+
+            // Poll once per frame (alternative to MonoGame's GamePad class): rumble while A is held.
+            _aPressed = false;
+            foreach (var gamepad in _gamepads)
+            {
+                if (_gameInputManager.GetCurrentGamepadState(gamepad) is not { } state) continue;
+                bool pressed = (state.Buttons & (uint)GameInputGamepadButtons.A) != 0;
+                float rumble = pressed ? 0.5f : 0f;
+                gamepad.Haptics.SetVibration(rumble, rumble);
+                _aPressed |= pressed;
             }
         }
 
@@ -51,12 +82,13 @@ public class GameInputMonoGameSample : Game
 
     protected override void Draw(GameTime gameTime)
     {
-        GraphicsDevice?.Clear(Microsoft.Xna.Framework.Color.CornflowerBlue);
+        GraphicsDevice?.Clear(_aPressed ? Microsoft.Xna.Framework.Color.SeaGreen : Microsoft.Xna.Framework.Color.CornflowerBlue);
         base.Draw(gameTime);
     }
 
     protected override void UnloadContent()
     {
+        ReleaseGamepads();
         _gameInputManager?.Dispose();
         _gameInputManager = null;
         base.UnloadContent();

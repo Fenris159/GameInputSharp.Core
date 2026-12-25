@@ -4,31 +4,35 @@
     <RootNamespace>GameInputSharp</RootNamespace>
     <AssemblyName>GameInputSharp.Core</AssemblyName>
     <PackageId>GameInputSharp.Core</PackageId>
-    <Version>1.0.1</Version>
-    <Description>Universal, idiomatic C# wrapper for Microsoft.GameInput. Gamepads, keyboards, mice, advanced haptics, device callbacks, and force feedback. Requires Microsoft.GameInput NuGet and gameinput.dll redistribution per Microsoft rules.</Description>
-    <PackageTags>gameinput;haptics;input;gaming;xbox;controller;gamepad;windows;unity;monogame</PackageTags>
+    <Version>2.0.0</Version>
+    <Description>Universal, idiomatic C# wrapper for Microsoft.GameInput. Gamepads, keyboards, mice, advanced haptics, device callbacks, and force feedback. Requires the GameInput runtime (GameInputRedist) on the target machine.</Description>
+    <PackageTags>gameinput;haptics;input;gaming;xbox;controller;gamepad;windows;monogame;godot;stride</PackageTags>
     <PackageProjectUrl>https://github.com/Fenris159/GameInputSharp.Core</PackageProjectUrl>
     <RepositoryUrl>https://github.com/Fenris159/GameInputSharp.Core</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>NUGET_README.md</PackageReadmeFile>
-    <PackageReleaseNotes>1.0.1: Treat unsupported GameInput COM interfaces as unavailable runtime instead of throwing; validate invalid FindDevice inputs before runtime initialization; update package documentation. See CHANGELOG.md for details.</PackageReleaseNotes>
+    <PackageReleaseNotes>2.0.0: GetDevices() returns every connected device instead of one; device callbacks, input mapper, generic controllers and force feedback fixed; .NET 10 added. This is the last version that supports .NET 8 and 9. Contains breaking changes, see CHANGELOG.md.</PackageReleaseNotes>
     <!-- Optional: add assets/icon.png and uncomment: <PackageIcon>icon.png</PackageIcon> -->
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
-    <TargetFrameworks>net8.0;net9.0;net8.0-windows</TargetFrameworks>
+    <!-- 2.0 is the last version with net8.0 and net9.0, which Microsoft no longer supports. Remove both in the next release. -->
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.GameInput" Version="3.4.218" />
-    <PackageReference Include="System.Memory" Version="4.5.5" />
+    <!-- The oldest version that works, on purpose: a higher one breaks applications that reference an older one themselves (NU1605). They are free to use a newer one. -->
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.2" />
-    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="8.0.0" PrivateAssets="All" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="GameInputSharp.Tests" />
   </ItemGroup>
 
   <ItemGroup>

@@ -103,7 +103,9 @@ public enum GameInputFlightStickButtons
     A = 0x00000100,
     B = 0x00000200,
     X = 0x00000400,
-    Y = 0x00000800
+    Y = 0x00000800,
+    LeftShoulder = 0x00001000,
+    RightShoulder = 0x00002000
 }
 
 /// <summary>Racing wheel axes. Pass to <see cref="InputMapper.GetRacingWheelAxisMappingInfo"/>.</summary>
@@ -136,10 +138,8 @@ public enum GameInputRacingWheelButtons
     B = 0x00000200,
     X = 0x00000400,
     Y = 0x00000800,
-    LeftShoulder = 0x00001000,
-    RightShoulder = 0x00002000,
-    LeftThumbstick = 0x00004000,
-    RightThumbstick = 0x00008000
+    LeftThumbstick = 0x00001000,
+    RightThumbstick = 0x00002000
 }
 
 /// <summary>Arcade stick buttons (arcade stick has no axes). Pass to <see cref="InputMapper.GetArcadeStickButtonMappingInfo"/>.</summary>
