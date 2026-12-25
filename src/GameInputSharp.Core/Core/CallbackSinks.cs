@@ -60,8 +60,9 @@ internal sealed class EventQueue<T> : CallbackSink
 /// </remarks>
 internal sealed class DeviceTracker(IGameInput gameInput) : CallbackSink
 {
-    // Each entry owns one reference to the device and holds the event that reported it.
-    private readonly List<(IntPtr Device, DeviceCallbackEventArgs Connected)> _connected = new();
+    // Each entry owns one reference to the device and holds its last change. That can be a disconnect: GameInput sends no
+    // callback when an aggregate device is disabled, and none when the same one is created again.
+    private readonly List<(IntPtr Device, DeviceCallbackEventArgs LastChange)> _known = new();
     private Queue<DeviceCallbackEventArgs>? _events;  // null until EnableEvents
     private ulong _token;
     private bool _disposed;
@@ -85,41 +86,64 @@ internal sealed class DeviceTracker(IGameInput gameInput) : CallbackSink
     /// <summary>Starts recording events, beginning with the devices that are already listed. Does nothing if already started.</summary>
     public void EnableEvents()
     {
-        lock (_connected)
-            _events ??= new Queue<DeviceCallbackEventArgs>(_connected.Select(d => d.Connected));
+        if (_events != null)
+            return;
+        CountDevices();  // records missed changes
+        lock (_known)
+            _events ??= new Queue<DeviceCallbackEventArgs>(_known.Select(d => d.LastChange).Where(c => IsConnected(c.CurrentStatus)));
     }
 
     public int EventCount
     {
-        get { lock (_connected) return _events?.Count ?? 0; }
+        get { lock (_known) return _events?.Count ?? 0; }
     }
 
     public bool TryDequeueEvent([NotNullWhen(true)] out DeviceCallbackEventArgs? args)
     {
         args = null;
-        lock (_connected)
+        lock (_known)
             return _events != null && _events.TryDequeue(out args);
     }
 
     /// <summary>Returns the connected devices. The caller owns one reference to each and must release it.</summary>
     public List<IntPtr> GetDevices()
     {
-        List<IntPtr> devices;
-        lock (_connected)
+        (IntPtr Device, DeviceCallbackEventArgs LastChange)[] known;
+        lock (_known)
         {
-            devices = _connected.ConvertAll(d => d.Device);
-            devices.ForEach(d => Marshal.AddRef(d));
+            known = _known.ToArray();
+            foreach (var entry in known)
+                Marshal.AddRef(entry.Device);
         }
-        // GameInput sends no callback when an aggregate device is disabled, so ask as well.
-        devices.RemoveAll(device =>
+        var devices = new List<IntPtr>(known.Length);
+        foreach (var entry in known)
         {
-            if ((new IGameInputDevice(device).GetDeviceStatus() & GameInputNative.GameInputDeviceConnected) != 0)
-                return false;
-            Marshal.Release(device);
-            return true;
-        });
+            uint status = new IGameInputDevice(entry.Device).GetDeviceStatus();
+            if (IsConnected(status) != IsConnected(entry.LastChange.CurrentStatus))
+                RecordMissedChange(entry, status);
+            if (IsConnected(status))
+                devices.Add(entry.Device);
+            else
+                Marshal.Release(entry.Device);
+        }
         return devices;
     }
+
+    /// <summary>Records a change that GameInput has not reported, unless a callback has changed the entry in the meantime.</summary>
+    private void RecordMissedChange((IntPtr Device, DeviceCallbackEventArgs LastChange) entry, uint status)
+    {
+        var change = new DeviceCallbackEventArgs(gameInput.GetCurrentTimestamp(), status, entry.LastChange.CurrentStatus, entry.LastChange.DeviceId);
+        lock (_known)
+        {
+            int index = _known.IndexOf(entry);
+            if (index < 0)
+                return;
+            _known[index] = (entry.Device, change);
+            _events?.Enqueue(change);
+        }
+    }
+
+    private static bool IsConnected(uint status) => (status & GameInputNative.GameInputDeviceConnected) != 0;
 
     public int CountDevices()
     {
@@ -138,28 +162,27 @@ internal sealed class DeviceTracker(IGameInput gameInput) : CallbackSink
             return;
         var args = new DeviceCallbackEventArgs(timestamp, currentStatus, previousStatus, GameInputInterop.GetDeviceIdFromPtr(device));
         IntPtr released = IntPtr.Zero;
-        lock (_connected)
+        lock (_known)
         {
             if (_disposed)
                 return;
-            int index = _connected.FindIndex(d => d.Device == device);
-            if ((currentStatus & GameInputNative.GameInputDeviceConnected) != 0)
+            int index = _known.FindIndex(d => d.Device == device);
+            bool wasConnected = index >= 0 && IsConnected(_known[index].LastChange.CurrentStatus);
+            if (IsConnected(currentStatus))
             {
-                if (index >= 0)
-                    return;
                 // A device that was unplugged and plugged back in may come back as a different object with the same ID. The
                 // disconnect of the old object can arrive later; it must not remove the new one, so it matches by object only.
-                if (args.DeviceId.Length != 0)
-                    index = _connected.FindIndex(d => d.Connected.DeviceId == args.DeviceId);
+                if (index < 0 && args.DeviceId.Length != 0)
+                    index = _known.FindIndex(d => d.LastChange.DeviceId == args.DeviceId);
                 Marshal.AddRef(device);
                 if (index >= 0)
                 {
-                    released = _connected[index].Device;
-                    _connected[index] = (device, args);
+                    released = _known[index].Device;
+                    _known[index] = (device, args);
                 }
                 else
                 {
-                    _connected.Add((device, args));
+                    _known.Add((device, args));
                 }
             }
             else
@@ -167,9 +190,10 @@ internal sealed class DeviceTracker(IGameInput gameInput) : CallbackSink
                 if (index < 0)
                     return;
                 released = device;
-                _connected.RemoveAt(index);
+                _known.RemoveAt(index);
             }
-            _events?.Enqueue(args);
+            if (IsConnected(currentStatus) != wasConnected)
+                _events?.Enqueue(args);
         }
         if (released != IntPtr.Zero)
             Marshal.Release(released);
@@ -183,11 +207,11 @@ internal sealed class DeviceTracker(IGameInput gameInput) : CallbackSink
         base.Dispose();
 
         IntPtr[] devices;
-        lock (_connected)
+        lock (_known)
         {
             _disposed = true;
-            devices = _connected.Select(d => d.Device).ToArray();
-            _connected.Clear();
+            devices = _known.Select(d => d.Device).ToArray();
+            _known.Clear();
         }
         foreach (IntPtr device in devices)
             Marshal.Release(device);

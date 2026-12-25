@@ -73,14 +73,14 @@ Flags in `MouseState.Buttons` and `MouseState.Positions`.
 
 ## Device status (`GameInputDeviceStatus`)
 
-Returned by `GetDeviceStatus()` and in `DeviceCallbackEventArgs.CurrentStatus` / `PreviousStatus`. Use when filtering device callbacks or checking connection.
+Returned by `GetDeviceStatus()` and in `DeviceCallbackEventArgs.CurrentStatus` / `PreviousStatus`. `DeviceCallback` is raised only when `Connected` changes.
 
 | Constant | Value | Description |
 |----------|-------|--------------|
 | NoStatus | 0x00000000 | No status / disconnected |
 | Connected | 0x00000001 | Device is connected |
 | HapticInfoReady | 0x00200000 | Haptic info is available from `GamepadDevice.GetHapticInfo()` |
-| AnyStatus | 0xFFFFFFFF | Match any status (e.g. callback registration filter) |
+| AnyStatus | 0xFFFFFFFF | All flags |
 
 Example:
 

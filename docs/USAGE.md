@@ -435,7 +435,7 @@ while (waitHandle != null && running)
 }
 ```
 
-Dispatch first and wait afterwards. The handle is signalled when new work arrives, not for work that is left over, and the first `DispatchCallbacks` is what registers for `DeviceCallback`.
+Dispatch first and wait afterwards, because the first `DispatchCallbacks` is what registers for `DeviceCallback`.
 
 While a wait handle exists, GameInput delivers callbacks only during `DispatchCallbacks`, so `GetDevices()` does not see new devices until you call it. This applies to every `GameInputManager` in the process; a call on any of them delivers the callbacks for all. The wait handle is disposed with its manager at the latest.
 

@@ -3,7 +3,8 @@
 // and double releases. Behavior follows what was observed on the real 3.4 and 4.1 runtimes:
 //  - blocking enumeration calls back before RegisterDeviceCallback returns, async enumeration later;
 //  - callbacks arrive on their own, except while a dispatcher exists: then they wait for Dispatch, which stops when its
-//    quota is used up and reports that by its return value, not by signalling the wait handle again;
+//    quota is used up and reports that by its return value, not by signalling the wait handle again. Of several
+//    dispatchers, only one is signalled per callback. Callbacks that still wait when the last one is released are lost;
 //  - real callbacks arrive on a worker thread; here they run on the thread that causes them, so tests are deterministic;
 //  - a kind filter of 0 matches no device;
 //  - Get*Reading, GetDevice, Create* and Find* return a reference that the caller owns.
@@ -396,7 +397,7 @@ internal sealed unsafe class FakeGameInput : FakeObject
             return;
         }
         _pending.Enqueue(callback);
-        foreach (var d in dispatchers) d.Signal();
+        dispatchers[0].Signal();
     }
 
     private ulong Add(char type, uint filter, uint statusFilter, IntPtr context, IntPtr callback)

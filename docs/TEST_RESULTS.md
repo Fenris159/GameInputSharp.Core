@@ -39,10 +39,12 @@ Tests in the `Hardware` category pass without checking anything when no device i
 
 | Run | Result |
 |-----|--------|
-| All tests on .NET 10, Linux; no runtime, so the Hardware tests find no devices | 107 of 107 passed (97 of them CI) |
-| All tests on Windows builds of .NET 8, 9 and 10 under Wine, each with GameInput 3.4 and 4.1; keyboard, mouse, virtual gamepad and an Xbox Elite Series 2 present | 107 of 107 passed in all six runs |
+| All tests on .NET 10, Linux; no runtime, so the Hardware tests find no devices | 112 of 112 passed (102 of them CI) |
+| All tests on Windows builds of .NET 8, 9 and 10 under Wine, each with GameInput 3.4 and 4.1; keyboard, mouse and virtual gamepad present | 112 of 112 passed in all six runs |
 
 GitHub Actions runs the CI tests on Windows Server with .NET 8, 9 and 10 for every pull request.
+
+An earlier build from the same day also passed under Wine with an Xbox Elite Series 2 connected over Bluetooth.
 
 Not run yet: Windows with physical devices.
 

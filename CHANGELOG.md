@@ -22,24 +22,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - An old GameInput.dll in System32 no longer hides a newer redistributable. The wrapper uses the newest runtime from System32, the folder of Microsoft's installer, and the application folder.
 - `DisplayName` and `PnpPath` are read again (they were always empty).
 - `IsConnected` reports the current state of the device instead of whether the wrapper was disposed.
-- An exception in a `ReadingCallback` handler no longer leaks the reading or stops the remaining events.
+- An exception in a `ReadingCallback` handler is logged instead of being ignored silently.
 - `DispatchCallbacks` returns even if input arrives as fast as the handlers process it.
 - A `DispatcherWaitHandle` no longer stops the callbacks of other `GameInputManager` instances, and is disposed with its manager.
 - `ReadingCallback`, `SystemButtonPressed` and `KeyboardLayoutChanged` are not raised any more after `UnregisterCallback` returns.
-- `GetMainPathLoadFailure` reports the error of the newest DLL, even if an older one could be loaded.
+- `GetMainPathLoadFailure` keeps the first error, even if an older DLL could be loaded afterwards.
 
 ### Added
 
 - `net10.0` target.
 - `GetCurrentReading`, `GetNextReading`, `GetPreviousReading` and `GetReadingInputKind` on `GameInputManager`, for polling generic controllers and for reading every change since the last frame.
 - Trigger rumble: `Haptics.SetVibration(left, right, leftTrigger, rightTrigger)`.
-- `DispatcherWaitHandle.WaitHandle`, which can actually be waited on. `DispatchCallbacks` returns true while more callbacks are waiting.
+- `DispatcherWaitHandle.WaitHandle`, which can actually be waited on.
 - `MouseState.Positions`, `GameInputMouseButtons`, `GameInputMousePositions`, `GameInputSystemButtons`, `GameInputDeviceStatus.HapticInfoReady`, the remaining focus policies, and the flight stick shoulder buttons.
 - `InputDevice`, the common base class of `GamepadDevice`, `KeyboardDevice` and `MouseDevice`.
 
 ### Changed
 
-- **Breaking:** recompile your application instead of only replacing the DLL. Some constants have new values, and the compiler copies constants into your code.
+- **Breaking:** recompile your application instead of only replacing the DLL. Some constants have new values, which the compiler copies into your code, and some methods have new signatures.
+- **Breaking:** `DispatchCallbacks` returns `bool` instead of nothing: true if the quota ran out while more callbacks were waiting.
 - **Breaking:** a keyboard or mouse that also reports controller inputs is a `KeyboardDevice` or `MouseDevice`, not a `GamepadDevice`. Arcade sticks, flight sticks, racing wheels and motion sensors without other controls are now listed, as `GamepadDevice`.
 - **Breaking:** `SystemButtonPressed` and `KeyboardLayoutChanged` pass `SystemButtonEventArgs` and `KeyboardLayoutEventArgs`. `SystemButtonPressed` is raised on press only, and a filter of 0 means Guide and Share.
 - **Breaking:** `ForceFeedbackEnvelope` durations are microseconds, as in the native API. Divide values that you passed as 100-nanosecond units by 10.

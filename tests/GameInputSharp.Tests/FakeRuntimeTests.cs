@@ -147,17 +147,40 @@ public class FakeRuntimeTests
     }
 
     /// <summary>GameInput sends no callback when an aggregate device is disabled.</summary>
-    [Fact]
-    public void GetDevices_SkipsDeviceThatDisconnectedWithoutCallback()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GetDevices_DropsDeviceThatDisconnectedWithoutCallback(bool subscribeFirst)
     {
         var (aggregate, mouse) = (Gamepad(), Mouse());
         var fake = new FakeGameInput(aggregate, mouse);
         var manager = CreateManager(fake);
         foreach (var d in manager.GetDevices()) d.Dispose();
         Assert.Equal((true, 2), manager.GetDiagnostics());
+        var connected = new List<bool>();
+        manager.DeviceCallback += (_, e) => connected.Add((e.CurrentStatus & GameInputDeviceStatus.Connected) != 0);
+        if (subscribeFirst) manager.DispatchCallbacks();
         aggregate.Status = GameInputDeviceStatus.NoStatus;
+        if (!subscribeFirst) manager.DispatchCallbacks();
         Assert.IsType<MouseDevice>(Assert.Single(manager.GetDevices())).Dispose();
         Assert.Equal((true, 1), manager.GetDiagnostics());
+        manager.DispatchCallbacks();
+        Assert.Equal(subscribeFirst ? [true, true, false] : [true], connected);
+
+        // Creating the same aggregate device again reuses the object, without a callback as well.
+        connected.Clear();
+        aggregate.Status = GameInputDeviceStatus.Connected;
+        Assert.Equal((true, 2), manager.GetDiagnostics());
+        manager.DispatchCallbacks();
+        Assert.Equal([true], connected);
+
+        // But a callback would be right, too.
+        aggregate.Status = GameInputDeviceStatus.NoStatus;
+        Assert.Equal((true, 1), manager.GetDiagnostics());
+        fake.ChangeStatus(aggregate, GameInputDeviceStatus.Connected);
+        manager.DispatchCallbacks();
+        Assert.Equal([true, false, true], connected);
+        Assert.Equal((true, 2), manager.GetDiagnostics());
         manager.Dispose();
         AssertNoLeaks(fake, aggregate, mouse);
     }
@@ -392,6 +415,7 @@ public class FakeRuntimeTests
         using (var waitHandle = manager.CreateDispatcherWaitHandle())
         {
             Assert.False(waitHandle!.SafeWaitHandle.IsInvalid);
+            Assert.True(waitHandle.WaitHandle.WaitOne(0));  // the first DispatchCallbacks must not depend on a callback
             Assert.False(waitHandle.WaitHandle.WaitOne(0));
             fake.Connect(Mouse());
             Assert.True(waitHandle.WaitHandle.WaitOne(0));
@@ -421,9 +445,13 @@ public class FakeRuntimeTests
         Assert.True(waitHandle.WaitHandle.WaitOne(0));
         Assert.True(manager.DispatchCallbacks(0));
         Assert.Equal(1, readings);
-        Assert.False(waitHandle.WaitHandle.WaitOne(0));  // which is why the return value matters
-        while (manager.DispatchCallbacks(0)) { }
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.True(waitHandle.WaitHandle.WaitOne(0));
+            manager.DispatchCallbacks(0);
+        }
         Assert.Equal(3, readings);
+        Assert.False(waitHandle.WaitHandle.WaitOne(0));
 
         // More than the reading queue holds: nothing may be lost while GameInput still has it.
         for (int i = 0; i < 3 * ReadingQueue.Capacity; i++) fake.Send(reading);
@@ -451,6 +479,80 @@ public class FakeRuntimeTests
         fake.Connect(Gamepad());
         Assert.Equal(3, second.GetDevices().Count);
         waitHandle.Dispose();
+    }
+
+    /// <summary>GameInput signals only one dispatcher per callback. If the wrong thread wakes up, it has to pass that on.</summary>
+    [Fact]
+    public void DispatcherWaitHandle_WakesTheManagerThatHasEvents()
+    {
+        var device = Mouse();
+        var fake = new FakeGameInput(device);
+        using var first = CreateManager(fake);
+        using var second = CreateManager(fake);
+        second.RegisterReadingCallback(Assert.Single(second.GetDevices()), GameInputKinds.Mouse);
+        int readings = 0;
+        second.ReadingCallback += (_, e) => { e.Reading.Dispose(); readings++; };
+        var (firstHandle, secondHandle) = (first.CreateDispatcherWaitHandle()!.WaitHandle, second.CreateDispatcherWaitHandle()!.WaitHandle);
+        firstHandle.WaitOne(0);
+        secondHandle.WaitOne(0);
+
+        fake.Send(new FakeReading(device, GameInputKinds.Mouse));
+        Assert.True(firstHandle.WaitOne(0));
+        Assert.False(secondHandle.WaitOne(0));
+        first.DispatchCallbacks();
+        Assert.True(secondHandle.WaitOne(0));
+        second.DispatchCallbacks();
+        Assert.Equal(1, readings);
+        Assert.False(firstHandle.WaitOne(0));
+        Assert.False(secondHandle.WaitOne(0));
+    }
+
+    [Fact]
+    public void GetDevices_FirstCall_IncludesDevicesThatWaitForDispatch()
+    {
+        var fake = new FakeGameInput(Keyboard());
+        using var manager = CreateManager(fake);
+        manager.DeviceCallback += (_, _) => { };
+        manager.DispatchCallbacks();
+        using var waitHandle = manager.CreateDispatcherWaitHandle();
+        fake.Connect(Mouse());
+        Assert.Equal(2, manager.GetDevices().Count);
+    }
+
+    /// <summary>GetDevices sees that a device is gone before the callback that waits for dispatch says so.</summary>
+    [Fact]
+    public void DeviceCallback_ChangeNoticedByGetDevicesFirst_IsReportedOnce()
+    {
+        var (keyboard, mouse) = (Keyboard(), Mouse());
+        var fake = new FakeGameInput(keyboard, mouse);
+        var manager = CreateManager(fake);
+        var connected = new List<bool>();
+        manager.DeviceCallback += (_, e) => connected.Add((e.CurrentStatus & GameInputDeviceStatus.Connected) != 0);
+        manager.DispatchCallbacks();
+        Assert.Equal((true, 2), manager.GetDiagnostics());
+        manager.CreateDispatcherWaitHandle();
+        connected.Clear();
+
+        fake.Disconnect(mouse);
+        Assert.Equal((true, 1), manager.GetDiagnostics());
+        while (manager.DispatchCallbacks()) { }
+        Assert.Equal([false], connected);
+        fake.Connect(mouse);
+        while (manager.DispatchCallbacks()) { }
+        Assert.Equal([false, true], connected);
+        manager.Dispose();
+        AssertNoLeaks(fake, keyboard, mouse);
+    }
+
+    [Fact]
+    public void DispatcherWaitHandle_Dispose_DeliversPendingCallbacks()
+    {
+        var fake = new FakeGameInput(Keyboard());
+        using var manager = CreateManager(fake);
+        Assert.Single(manager.GetDevices());
+        using (manager.CreateDispatcherWaitHandle())
+            fake.Connect(Mouse());
+        Assert.Equal(2, manager.GetDevices().Count);
     }
 
     [Fact]

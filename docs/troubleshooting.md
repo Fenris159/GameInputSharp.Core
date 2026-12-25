@@ -51,7 +51,7 @@ if (!initOk)
 }
 ```
 
-- **GetMainPathLoadFailure** — Use first after init failure. Returns why the newest runtime DLL could not be loaded, or `(0, null)` if no DLL failed to load.
+- **GetMainPathLoadFailure** — Use first after init failure. The runtime DLLs are tried from newest to oldest; this returns the first error, or `(0, null)` if no DLL failed to load.
 - **GetLoadPaths** — Shows the runtime in System32 or in the folder of Microsoft’s installer, and whether the DLLs exist. It does not cover the application folder.
 - **GetLastLoadError** — Tries to load the newest DLL once more and returns the Win32 error and a message.
 

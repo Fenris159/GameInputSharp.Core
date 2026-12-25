@@ -21,7 +21,7 @@ This document describes how **GameInputSharp.Core** aligns with [Microsoft's off
 
 ### Device enumeration
 
-- One device callback stays registered from the first use until the manager is disposed. It keeps the list for `GetDevices()` and feeds `DeviceCallback`, so both always agree. The filter contains every v3 input kind except `GameInputKindRawDeviceReport`, because the wrapper has no class for devices that offer nothing else. A filter of 0 (GameInputKindUnknown) matches no device.
+- One device callback stays registered from the first use until the manager is disposed. It keeps the list for `GetDevices()` and feeds `DeviceCallback`, so both agree. GameInput sends no callback when an aggregate device is disabled or the same one is created again; the next `GetDevices()` notices it and queues the event. The filter contains every v3 input kind except `GameInputKindRawDeviceReport`, because the wrapper has no class for devices that offer nothing else. A filter of 0 (GameInputKindUnknown) matches no device.
 - `GetDevices()` uses **blocking enumeration**, which takes about one second. `DispatchCallbacks` uses asynchronous enumeration, so it does not block a game loop. If it has been running for two seconds, `GetDevices()` relies on its list and does not enumerate again.
 
 ### GameInputDeviceInfo and strings

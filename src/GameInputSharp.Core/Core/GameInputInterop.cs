@@ -298,7 +298,7 @@ internal static unsafe partial class GameInputInterop
     // The first failure of the last attempt to create GameInput. The newest DLL is tried first, so this is the one that matters.
     private static (int Win32Error, string? Exception) s_loadFailure;
 
-    /// <summary>After init fails: returns the first Win32 error or exception of the last load attempt, i.e. the one of the newest DLL, and clears it.</summary>
+    /// <summary>After init fails: returns the first Win32 error or exception of the last load attempt, and clears it.</summary>
     public static (int Win32Error, string? ExceptionMessage) GetMainPathLoadFailure()
     {
         var failure = s_loadFailure;

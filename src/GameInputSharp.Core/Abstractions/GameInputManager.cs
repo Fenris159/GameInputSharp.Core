@@ -152,7 +152,7 @@ public sealed class GameInputManager : IDisposable
         return GameInputInterop.GetLastLoadError(_loadOnlyFromSystem32);
     }
 
-    /// <summary>After init fails: returns the Win32 error or exception with which the newest runtime DLL failed to load, or (0, null) if no DLL failed to load. Call this first, because other load diagnostics overwrite the value.</summary>
+    /// <summary>After init fails: returns the first Win32 error or exception from loading the runtime DLLs, which are tried from newest to oldest, or (0, null) if no DLL failed to load. Call this first, because other load diagnostics overwrite the value.</summary>
     public (int Win32Error, string? ExceptionMessage) GetMainPathLoadFailure()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -374,7 +374,7 @@ public sealed class GameInputManager : IDisposable
 
     /// <summary>Dispatches pending device and reading callbacks (call from game loop). Raises <see cref="DeviceCallback"/>, <see cref="ReadingCallback"/>, <see cref="SystemButtonPressed"/> and <see cref="KeyboardLayoutChanged"/>. After the first subscription to <see cref="DeviceCallback"/>, it is also raised for each device that is already connected. An exception thrown by a <see cref="ReadingCallback"/> handler is logged; exceptions from other handlers reach the caller. Call from a single thread only; the manager is not thread-safe.</summary>
     /// <param name="quotaMicroseconds">Time after which to stop taking callbacks from the native dispatcher (e.g. 1000). Only used while a <see cref="DispatcherWaitHandle"/> exists; otherwise GameInput delivers callbacks on its own thread and this method only raises the events.</param>
-    /// <returns>True if the quota ran out and more callbacks are waiting. Always false while no <see cref="DispatcherWaitHandle"/> exists. If you wait on one, call this method again until it returns false: the handle is signalled for new callbacks only.</returns>
+    /// <returns>True if the quota ran out and more callbacks are waiting. Always false while no <see cref="DispatcherWaitHandle"/> exists.</returns>
     public bool DispatchCallbacks(ulong quotaMicroseconds = 1000)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -391,6 +391,10 @@ public sealed class GameInputManager : IDisposable
                 return more;
         }
     }
+
+    /// <summary>True if <see cref="DispatchCallbacks"/> has events to raise. May be called on any thread.</summary>
+    internal bool HasQueuedEvents =>
+        _deviceTracker is { EventCount: > 0 } || _readings is { Count: > 0 } || _systemButtonEvents is { Count: > 0 } || _keyboardLayoutEvents is { Count: > 0 };
 
     /// <summary>Raises the events that are queued now. Not the ones that arrive meanwhile: with a slow handler that would never end.</summary>
     private void RaiseQueuedEvents()
@@ -743,8 +747,11 @@ public sealed class GameInputManager : IDisposable
     {
         // Blocking enumeration takes a second even if the devices are known already. Do not freeze a game that has been
         // listening for a while and calls GetDevices for the first time because a controller was plugged in.
-        if (_deviceTracker != null && !_initialEnumerationDone && Stopwatch.GetElapsedTime(_trackerStarted) >= _discoveryTime)
-            _initialEnumerationDone = _deviceTracker.CountDevices() != 0;
+        if (waitForDevices && _deviceTracker != null && !_initialEnumerationDone && Stopwatch.GetElapsedTime(_trackerStarted) >= _discoveryTime)
+        {
+            bool callbacksPending = DispatcherWaitHandle.Dispatch(this, DispatchSliceMicroseconds);
+            _initialEnumerationDone = !callbacksPending && _deviceTracker.CountDevices() != 0;
+        }
         if (_deviceTracker != null && (_initialEnumerationDone || !waitForDevices))
             return _deviceTracker;
         var gi = GetOrCreateGameInput();
@@ -771,14 +778,17 @@ public sealed class GameInputManager : IDisposable
         return tracker;
     }
 
-    /// <summary>The blocking enumeration can return before discovery has found anything. In that case, wait until devices arrive and no more follow.</summary>
+    /// <summary>
+    /// The blocking enumeration can return before discovery has found anything. In that case, wait until devices arrive and no
+    /// more follow. GameInput was measured to report a keyboard 300 ms after the other devices.
+    /// </summary>
     private void WaitForFirstDevices(DeviceTracker tracker)
     {
         int count = tracker.CountDevices();
         if (count != 0)
             return;
         long start = Stopwatch.GetTimestamp(), lastArrival = start;
-        while (Stopwatch.GetElapsedTime(start) < _discoveryTime && (count == 0 || Stopwatch.GetElapsedTime(lastArrival) < TimeSpan.FromMilliseconds(200)))
+        while (Stopwatch.GetElapsedTime(start) < _discoveryTime && (count == 0 || Stopwatch.GetElapsedTime(lastArrival) < TimeSpan.FromMilliseconds(500)))
         {
             DispatcherWaitHandle.Dispatch(this, DispatchSliceMicroseconds);
             Thread.Sleep(10);
